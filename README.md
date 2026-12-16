@@ -40,48 +40,63 @@ MUSIC_DIR=/path/to/music ./mvnw spring-boot:run
 
 ## Run it with Docker
 
-The image works on Intel and Apple Silicon Macs, Linux and Windows (`linux/amd64` and
-`linux/arm64`). Inside the container the server reads music from `/music`, so mount your
-folder there. It runs as a non-root user, and the mount can be read-only.
+You only need Git and Docker. Java and Maven are not needed: the image is built from this
+repo on your machine, for your machine's CPU (Intel or Apple Silicon, Linux or Windows).
+Inside the container the server reads music from `/music`, mounted read-only, and runs as a
+non-root user.
 
-### If someone sent you the image file (`.tar.gz`)
+**1. Install Git and Docker.** Skip this if `docker compose version` already works.
+- Mac:
+  ```bash
+  brew install git colima docker docker-compose docker-buildx
+  ```
+  Then tell Docker where Homebrew put its plugins, and start Colima.
+  If you already have a `~/.docker/config.json`, add the line to it by hand instead of
+  overwriting it.
+  ```bash
+  mkdir -p ~/.docker && echo '{"cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins"]}' > ~/.docker/config.json
+  colima start
+  ```
+  Docker Desktop also works and needs none of this.
+- Windows: Docker Desktop and Git for Windows.
+- Linux: Docker Engine with the Compose plugin, and Git.
 
-You only need Docker. Java and Maven are not needed.
-
-**1. Install Docker.** Skip this if `docker version` already works.
-- Mac: `brew install colima docker`, then `colima start`. Docker Desktop also works.
-- Windows: Docker Desktop.
-- Linux: Docker Engine.
-
-**2. Load the image from the file.**
+**2. Get the code.**
 
 ```bash
-docker load -i oddiopod-music-server-0.0.1.tar.gz
+git clone https://github.com/nareshKumowiz/OddioPodMusicBE.git
+cd OddioPodMusicBE
 ```
 
-This prints `Loaded image: oddiopod/music-server:0.0.1`. Check it with
-`docker image ls oddiopod/music-server`.
+If the repo is private, ask to be added to it first.
 
-**3. Start the server with your music folder.** Replace `/path/to/your/music` with an absolute
-path to a folder that has `.mp3`, `.wav`, `.flac` or similar files.
+**3. Only on a network that inspects TLS (Cloudflare WARP / Zero Trust):** put that network's CA
+in `docker/certs/` before building, as [docker/certs/README.md](docker/certs/README.md)
+explains. Without it the build fails with `PKIX path building failed`.
+
+**4. Build and start the server with your music folder.** Replace `/path/to/your/music` with an
+absolute path to a folder that has `.mp3`, `.wav`, `.flac` or similar files.
 
 ```bash
-docker run -d --name music-server -p 8080:8080 \
-  -v /path/to/your/music:/music:ro oddiopod/music-server:0.0.1
+MUSIC_HOST_DIR=/path/to/your/music docker compose up --build -d
 ```
 
-- If port 8080 is taken, use `-p 9090:8080`, and use 9090 in the URLs below.
-- On Windows (PowerShell), the folder looks like `-v C:\Users\you\Music:/music:ro`.
+- The first build downloads Maven and Java images and takes a few minutes. Later builds are quick.
+- Without `MUSIC_HOST_DIR`, it serves a `music/` folder in the repo folder. Create it and copy
+  some files in. It is git-ignored.
+- If port 8080 is taken, add `HOST_PORT=9090` before the command, and use 9090 in the URLs below.
+- On Windows (PowerShell), set the variables first:
+  `$env:MUSIC_HOST_DIR="C:\Users\you\Music"; docker compose up --build -d`
 
-**4. Check that it's running.**
+**5. Check that it's running.**
 
 ```bash
-docker ps --filter name=music-server
+docker compose ps
 ```
 
 After about 30 seconds the status shows `(healthy)`.
 
-**5. Use it.**
+**6. Use it.**
 
 ```bash
 # List the files (or open the URL in a browser)
@@ -94,31 +109,31 @@ curl -O http://localhost:8080/api/v1/files/song.mp3
 curl -H "Range: bytes=0-4095" http://localhost:8080/api/v1/files/song.mp3 -o part.bin
 ```
 
-**6. Logs, stop, start, remove.**
+**7. Get the latest version.**
 
 ```bash
-docker logs -f music-server   # follow the logs
-docker stop music-server      # stop
-docker start music-server     # start again
-docker rm -f music-server     # remove the container
+git pull
+MUSIC_HOST_DIR=/path/to/your/music docker compose up --build -d
+```
+
+**8. Logs, stop, start.** Run these from the repo folder.
+
+```bash
+docker compose logs -f   # follow the logs
+docker compose stop      # stop
+docker compose start     # start again
+docker compose down      # stop and remove the container
 ```
 
 **Troubleshooting**
 
 | Problem | Fix |
 |---|---|
-| `port is already allocated` | Another program is using that port. Use another one, e.g. `-p 9090:8080`. |
-| The file list is empty | The `-v` path is wrong or not absolute, or the folder has no supported audio files. |
+| `port is already allocated` | Another program is using that port. Use another one, e.g. `HOST_PORT=9090`. |
+| The file list is empty | `MUSIC_HOST_DIR` is wrong or not absolute, or the folder has no supported audio files. |
 | `Cannot connect to the Docker daemon` | Docker isn't running. Run `colima start` on Mac, or open Docker Desktop. |
-
-### If you have the source code
-
-```bash
-docker compose up --build -d                               # serves ./music on port 8080
-MUSIC_HOST_DIR=~/Music HOST_PORT=9090 docker compose up -d # another folder or port
-docker compose logs -f                                     # follow the logs
-docker compose down                                        # stop it
-```
+| `docker: unknown command: docker compose` or `compose build requires buildx` | The Compose or Buildx plugin isn't found. On Mac, redo step 1. |
+| `PKIX path building failed` during the build | See step 3. |
 
 ### Settings inside the container
 
@@ -128,21 +143,15 @@ docker compose down                                        # stop it
 | `SERVER_PORT` | `8080` | port inside the container |
 | `JAVA_OPTS` | `-XX:MaxRAMPercentage=75` | JVM flags |
 
-Anything after the image name goes to Spring Boot, for example
-`docker run ... oddiopod/music-server:0.0.1 --logging.level.root=DEBUG`.
-
-The container reports its health from `/actuator/health`; `docker ps` shows `(healthy)`.
-
-### Building the image file to share
+Compose tags the image `oddiopod/music-server:0.0.1`, so you can also run it without Compose.
+Anything after the image name goes to Spring Boot:
 
 ```bash
-docker buildx build --platform linux/amd64,linux/arm64 \
-  -t oddiopod/music-server:0.0.1 -t oddiopod/music-server:latest --load .
-mkdir -p dist && docker save oddiopod/music-server:0.0.1 | gzip > dist/oddiopod-music-server-0.0.1.tar.gz
+docker run -d --name music-server -p 8080:8080 -v /path/to/your/music:/music:ro \
+  oddiopod/music-server:0.0.1 --logging.level.root=DEBUG
 ```
 
-On a network that inspects TLS (Cloudflare WARP), the build needs that network's CA in
-`docker/certs/`. See [docker/certs/README.md](docker/certs/README.md).
+The container reports its health from `/actuator/health`; `docker ps` shows `(healthy)`.
 
 ## API
 
