@@ -1,0 +1,15 @@
+# docker compose up --build
+#
+# Serves the music in ./music (next to this file) on http://localhost:8080.
+# Use another folder or port without editing this file:
+#   MUSIC_HOST_DIR=~/Music/oddiopod HOST_PORT=9090 docker compose up --build
+services:
+  music-server:
+    build: .
+    image: oddiopod/music-server:0.0.1
+    ports:
+      - "${HOST_PORT:-8080}:8080"
+    volumes:
+      # Read-only: the server never writes to the music folder.
+      - "${MUSIC_HOST_DIR:-./music}:/music:ro"
+    restart: unless-stopped

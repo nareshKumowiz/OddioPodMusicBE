@@ -1,0 +1,12 @@
+# Keep the build context small and free of local data.
+target/
+music/
+.idea/
+*.iml
+.vscode/
+.git/
+**/.DS_Store
+*.log
+*.tar
+*.tar.gz
+dist/
