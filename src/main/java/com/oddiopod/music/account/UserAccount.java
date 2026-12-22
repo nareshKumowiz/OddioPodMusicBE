@@ -14,7 +14,7 @@ import jakarta.persistence.Table;
 public class UserAccount {
 
 	@Id
-	private String id;
+	private UUID id;
 
 	@Column(nullable = false, unique = true)
 	private String email;
@@ -29,13 +29,13 @@ public class UserAccount {
 	}
 
 	public UserAccount(String email, String displayName, Instant createdAt) {
-		this.id = UUID.randomUUID().toString();
+		this.id = UUID.randomUUID();
 		this.email = email;
 		this.displayName = displayName;
 		this.createdAt = createdAt;
 	}
 
-	public String getId() {
+	public UUID getId() {
 		return this.id;
 	}
 

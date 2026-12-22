@@ -65,7 +65,7 @@ public class DeviceAuthenticationService implements AuthenticationUserDetailsSer
 			log.warn("Refused device {}: status {}", cn, device.getStatus());
 			throw new UsernameNotFoundException("Device is not active");
 		}
-		if (!Certificates.thumbprint(certificate).equals(device.getCertThumbprint())) {
+		if (!Certificates.thumbprint(certificate).equals(device.getActiveCertThumbprint())) {
 			log.warn("Refused device {}: certificate is not the one on record", cn);
 			throw new UsernameNotFoundException("Certificate is not the current one for this device");
 		}

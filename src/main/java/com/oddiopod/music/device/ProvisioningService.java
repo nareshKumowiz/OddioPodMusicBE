@@ -28,18 +28,25 @@ public class ProvisioningService {
 
 	private final DeviceRepository devices;
 
+	private final DeviceCertificateRepository certificates;
+
+	private final UserDeviceRepository userDevices;
+
 	private final CertificateAuthority ca;
 
-	public ProvisioningService(ClaimTokenService claimTokens, DeviceRepository devices, CertificateAuthority ca) {
+	public ProvisioningService(ClaimTokenService claimTokens, DeviceRepository devices,
+			DeviceCertificateRepository certificates, UserDeviceRepository userDevices, CertificateAuthority ca) {
 		this.claimTokens = claimTokens;
 		this.devices = devices;
+		this.certificates = certificates;
+		this.userDevices = userDevices;
 		this.ca = ca;
 	}
 
 	/**
-	 * Checks the token and CSR, signs the certificate, stores the device as ACTIVE for the token's
-	 * user and consumes the token, all in one transaction: if any step fails, nothing is saved and
-	 * the token stays usable.
+	 * Checks the token and CSR, signs the certificate, stores the device as ACTIVE, adds the
+	 * certificate to its history, binds it to the token's user and consumes the token, all in one
+	 * transaction: if any step fails, nothing is saved and the token stays usable.
 	 */
 	@Transactional
 	public ProvisionResult provision(String csrPem, String rawClaimToken) {
@@ -47,16 +54,26 @@ public class ProvisioningService {
 		DeviceCsr csr = DeviceCsr.parse(csrPem);
 
 		Device device = this.devices.findById(csr.deviceId()).orElseGet(() -> new Device(csr.deviceId()));
-		if (device.getStatus() != DeviceStatus.UNBOUND) {
-			// ACTIVE: already owned. REVOKED: blocked for good. Only an unbound pod may be claimed.
+		if (device.getStatus() == DeviceStatus.ACTIVE || device.getStatus() == DeviceStatus.REVOKED) {
+			// ACTIVE: already owned. REVOKED: blocked for good.
 			throw new DeviceAlreadyRegisteredException(csr.deviceId(), device.getStatus());
 		}
 
-		IssuedCertificate issued = this.ca.issueDeviceCertificate(csr.deviceId(), csr.publicKey());
 		Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+		// Close what an unbound pod still has open from its previous owner.
+		this.userDevices.unbindDevice(csr.deviceId(), now);
+		this.certificates.retireCurrent(csr.deviceId(), now, "REPROVISIONED");
+		if (this.userDevices.existsByUserIdAndUnboundAtIsNull(token.getUserId())) {
+			throw new UserAlreadyHasDeviceException();
+		}
+
+		IssuedCertificate issued = this.ca.issueDeviceCertificate(csr.deviceId(), csr.publicKey());
 		Instant expiresAt = issued.certificate().getNotAfter().toInstant();
-		device.provision(token.getUserId(), issued.serialNumberHex(), issued.thumbprint(), expiresAt, now);
+		device.provision(issued.serialNumberHex(), issued.thumbprint(), expiresAt, now);
 		this.devices.saveAndFlush(device);
+		this.certificates.save(new DeviceCertificate(csr.deviceId(), issued.serialNumberHex(), issued.thumbprint(), now,
+				expiresAt));
+		this.userDevices.save(new UserDevice(token.getUserId(), csr.deviceId(), now));
 		this.claimTokens.consume(rawClaimToken, csr.deviceId());
 
 		log.info("Provisioned {} for user {} (cert serial {}, expires {})", csr.deviceId(), token.getUserId(),

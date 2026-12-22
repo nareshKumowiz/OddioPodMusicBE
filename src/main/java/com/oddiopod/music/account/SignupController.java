@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 
 import com.oddiopod.music.claim.ClaimTokenService;
 import com.oddiopod.music.claim.IssuedClaimToken;
@@ -62,37 +63,37 @@ public class SignupController {
 		return new SignupResponse(user.getId(), user.getEmail(), token.claimToken(), token.expiresAt());
 	}
 
-	/** A fresh claim token for an existing user. Each token provisions one pod. */
+	/** A fresh claim token for an existing user, for example after the first one expired. */
 	@PostMapping("/api/v1/users/{userId}/claim-tokens")
 	@ResponseStatus(HttpStatus.CREATED)
-	public IssuedClaimToken newClaimToken(@PathVariable String userId) {
+	public IssuedClaimToken newClaimToken(@PathVariable UUID userId) {
 		return this.claimTokens.issue(userId);
 	}
 
 	/** The user's pods, to check that provisioning worked. */
 	@GetMapping("/api/v1/users/{userId}/devices")
-	public List<DeviceSummary> devices(@PathVariable String userId) {
+	public List<DeviceSummary> devices(@PathVariable UUID userId) {
 		if (!this.users.existsById(userId)) {
 			throw new UserNotFoundException(userId);
 		}
-		return this.devices.findByOwnerUserIdOrderByProvisionedAtDesc(userId)
+		return this.devices.findActiveByUserId(userId)
 			.stream()
 			.map(DeviceSummary::of)
 			.toList();
 	}
 
-	public record SignupRequest(@NotBlank @Email @Size(max = 320) String email, @Size(max = 200) String name) {
+	public record SignupRequest(@NotBlank @Email @Size(max = 255) String email, @Size(max = 120) String name) {
 	}
 
-	public record SignupResponse(String userId, String email, String claimToken, Instant claimTokenExpiresAt) {
+	public record SignupResponse(UUID userId, String email, String claimToken, Instant claimTokenExpiresAt) {
 	}
 
 	public record DeviceSummary(String deviceId, String status, String certSerialNumber, String certThumbprint,
 			Instant certExpiresAt, Instant provisionedAt, Instant lastSeenAt) {
 
 		static DeviceSummary of(Device d) {
-			return new DeviceSummary(d.getDeviceId(), d.getStatus().name(), d.getCertSerialNumber(),
-					d.getCertThumbprint(), d.getCertExpiresAt(), d.getProvisionedAt(), d.getLastSeenAt());
+			return new DeviceSummary(d.getDeviceId(), d.getStatus().name(), d.getActiveCertSerial(),
+					d.getActiveCertThumbprint(), d.getActiveCertExpiresAt(), d.getProvisionedAt(), d.getLastSeenAt());
 		}
 
 	}

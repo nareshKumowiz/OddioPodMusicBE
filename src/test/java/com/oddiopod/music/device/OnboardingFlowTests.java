@@ -9,6 +9,8 @@ import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
 
 import com.jayway.jsonpath.JsonPath;
 import com.oddiopod.music.claim.ClaimToken;
@@ -59,6 +61,15 @@ class OnboardingFlowTests {
 	@Autowired
 	private DeviceRepository devices;
 
+	@Autowired
+	private DeviceCertificateRepository certificates;
+
+	@Autowired
+	private UserDeviceRepository userDevices;
+
+	@Autowired
+	private ClaimTokenService claimTokenService;
+
 	// ---- Phase 1 --------------------------------------------------------------------------
 
 	@Test
@@ -91,7 +102,7 @@ class OnboardingFlowTests {
 			.andExpect(status().isCreated())
 			.andExpect(jsonPath("$.claimToken").isString())
 			.andExpect(jsonPath("$.expiresAt").isString());
-		this.mvc.perform(post("/api/v1/users/{id}/claim-tokens", "no-such-user")).andExpect(status().isNotFound());
+		this.mvc.perform(post("/api/v1/users/{id}/claim-tokens", UUID.randomUUID())).andExpect(status().isNotFound());
 	}
 
 	// ---- Phase 2 --------------------------------------------------------------------------
@@ -120,14 +131,23 @@ class OnboardingFlowTests {
 
 		Device device = this.devices.findById(deviceId).orElseThrow();
 		assertThat(device.getStatus()).isEqualTo(DeviceStatus.ACTIVE);
-		assertThat(device.getOwnerUserId()).isEqualTo(signup.userId());
-		assertThat(device.getCertThumbprint()).isEqualTo(Certificates.thumbprint(cert));
-		assertThat(device.getCertSerialNumber()).isEqualTo(cert.getSerialNumber().toString(16));
-		assertThat(device.getCertExpiresAt()).isEqualTo(cert.getNotAfter().toInstant());
+		List<UserDevice> bindings = this.userDevices.findByDeviceIdOrderByBoundAt(deviceId);
+		assertThat(bindings).hasSize(1);
+		assertThat(bindings.get(0).getUserId()).isEqualTo(signup.userId());
+		assertThat(bindings.get(0).getRole()).isEqualTo(UserDeviceRole.OWNER);
+		assertThat(bindings.get(0).getUnboundAt()).isNull();
+		List<DeviceCertificate> history = this.certificates.findByDeviceIdOrderByIssuedAt(deviceId);
+		assertThat(history).hasSize(1);
+		assertThat(history.get(0).getThumbprintSha256()).isEqualTo(Certificates.thumbprint(cert));
+		assertThat(history.get(0).getSerialNumber()).isEqualTo(cert.getSerialNumber().toString(16));
+		assertThat(history.get(0).isCurrent()).isTrue();
+		assertThat(device.getActiveCertThumbprint()).isEqualTo(Certificates.thumbprint(cert));
+		assertThat(device.getActiveCertSerial()).isEqualTo(cert.getSerialNumber().toString(16));
+		assertThat(device.getActiveCertExpiresAt()).isEqualTo(cert.getNotAfter().toInstant());
 
 		ClaimToken token = this.claimTokens.findById(ClaimTokenService.hash(signup.claimToken())).orElseThrow();
 		assertThat(token.getStatus()).isEqualTo(ClaimTokenStatus.CONSUMED);
-		assertThat(token.getUsedByDeviceId()).isEqualTo(deviceId);
+		assertThat(token.getDeviceId()).isEqualTo(deviceId);
 
 		this.mvc.perform(get("/api/v1/users/{id}/devices", signup.userId()))
 			.andExpect(status().isOk())
@@ -213,7 +233,35 @@ class OnboardingFlowTests {
 		provision(csr(deviceId), newOwner.claimToken()).andExpect(status().isCreated());
 		Device device = this.devices.findById(deviceId).orElseThrow();
 		assertThat(device.getStatus()).isEqualTo(DeviceStatus.ACTIVE);
-		assertThat(device.getOwnerUserId()).isEqualTo(newOwner.userId());
+		// The previous owner and certificate stay on record, closed.
+		List<UserDevice> bindings = this.userDevices.findByDeviceIdOrderByBoundAt(deviceId);
+		assertThat(bindings).hasSize(2);
+		assertThat(bindings.get(0).getUnboundAt()).isNotNull();
+		assertThat(bindings.get(1).getUserId()).isEqualTo(newOwner.userId());
+		assertThat(bindings.get(1).getUnboundAt()).isNull();
+		List<DeviceCertificate> history = this.certificates.findByDeviceIdOrderByIssuedAt(deviceId);
+		assertThat(history).extracting(DeviceCertificate::isCurrent).containsExactly(false, true);
+		assertThat(history.get(0).getRevokedAt()).isNotNull();
+		assertThat(history.get(0).getRevocationReason()).isEqualTo("REPROVISIONED");
+	}
+
+	@Test
+	void aUserCanHaveOnlyOneActiveDevice() throws Exception {
+		Signup signup = signup();
+		String first = newDeviceId();
+		provision(csr(first), signup.claimToken()).andExpect(status().isCreated());
+
+		String second = newDeviceId();
+		String token = this.claimTokenService.issue(signup.userId()).claimToken();
+		provision(csr(second), token).andExpect(status().isConflict())
+			.andExpect(jsonPath("$.title").value("User already has a device"));
+		assertThat(this.devices.existsById(second)).isFalse();
+		assertThat(this.claimTokens.findById(ClaimTokenService.hash(token)).orElseThrow().getStatus())
+			.isEqualTo(ClaimTokenStatus.UNUSED);
+
+		// The same user may claim their own pod again once it is unbound, with that same token.
+		setStatus(first, DeviceStatus.UNBOUND);
+		provision(csr(first), token).andExpect(status().isCreated());
 	}
 
 	// ---- mTLS roles -----------------------------------------------------------------------
@@ -312,7 +360,7 @@ class OnboardingFlowTests {
 			.andReturn()
 			.getResponse()
 			.getContentAsString();
-		return new Signup(JsonPath.read(body, "$.userId"), email, JsonPath.read(body, "$.claimToken"));
+		return new Signup(UUID.fromString(JsonPath.read(body, "$.userId")), email, JsonPath.read(body, "$.claimToken"));
 	}
 
 	static String newDeviceId() {
@@ -328,7 +376,7 @@ class OnboardingFlowTests {
 		return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "") + "\"";
 	}
 
-	record Signup(String userId, String email, String claimToken) {
+	record Signup(UUID userId, String email, String claimToken) {
 	}
 
 }

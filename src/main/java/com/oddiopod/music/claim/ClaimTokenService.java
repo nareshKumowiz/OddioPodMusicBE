@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.UUID;
 
 import com.oddiopod.music.account.UserAccountRepository;
 import com.oddiopod.music.account.UserNotFoundException;
@@ -42,7 +43,7 @@ public class ClaimTokenService {
 	}
 
 	@Transactional
-	public IssuedClaimToken issue(String userId) {
+	public IssuedClaimToken issue(UUID userId) {
 		if (!this.users.existsById(userId)) {
 			throw new UserNotFoundException(userId);
 		}

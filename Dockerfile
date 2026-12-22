@@ -5,9 +5,10 @@
 #   scripts/dev-pki.sh                     # once: dev CA, server and claim certificates
 #   docker build -t oddiopod/music-server:0.0.1 .
 #   docker run -p 8443:8443 -v /path/to/music:/music:ro -v "$PWD/dev-pki":/pki:ro \
-#     -v oddiopod-data:/data oddiopod/music-server:0.0.1
+#     -e DB_HOST=<postgres host> -e DB_PASSWORD=<password> oddiopod/music-server:0.0.1
 #
-# Inside the container: music in /music, PKI files in /pki, the H2 database in /data.
+# Inside the container: music in /music, PKI files in /pki. Needs a PostgreSQL 15+
+# database; "docker compose up" starts both.
 
 # ---- Build stage: compile and package the jar -------------------------------------------
 # Runs on the builder's own platform: the jar is the same for every CPU, so multi-platform
@@ -46,20 +47,19 @@ LABEL org.opencontainers.image.title="oddiopod-music-server" \
 # list) when no folder is mounted.
 RUN groupadd --system --gid 10001 app \
  && useradd --system --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app \
- && mkdir -p /music /pki /data \
- && chown app:app /music /data
+ && mkdir -p /music /pki \
+ && chown app:app /music
 
 WORKDIR /app
 COPY --from=build /workspace/app.jar /app/app.jar
 
 ENV MUSIC_DIR=/music \
     PKI_DIR=/pki \
-    DATA_DIR=/data \
     SERVER_PORT=8443 \
     JAVA_OPTS="-XX:MaxRAMPercentage=75"
 
 EXPOSE 8443
-VOLUME ["/music", "/data"]
+VOLUME ["/music"]
 USER app
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=30s --retries=3 \

@@ -21,22 +21,20 @@ public class Device {
 	@Column(name = "device_id")
 	private String deviceId;
 
-	@Column(name = "owner_user_id")
-	private String ownerUserId;
+	@Column(name = "active_cert_serial", unique = true)
+	private String activeCertSerial;
 
-	@Column(name = "cert_serial_number", unique = true)
-	private String certSerialNumber;
-
-	@Column(name = "cert_thumbprint")
-	private String certThumbprint;
+	@JdbcTypeCode(SqlTypes.CHAR)
+	@Column(name = "active_cert_thumbprint", length = 64)
+	private String activeCertThumbprint;
 
 	@Enumerated(EnumType.STRING)
-	@JdbcTypeCode(SqlTypes.VARCHAR)
-	@Column(nullable = false)
+	@JdbcTypeCode(SqlTypes.NAMED_ENUM)
+	@Column(nullable = false, columnDefinition = "device_status")
 	private DeviceStatus status;
 
-	@Column(name = "cert_expires_at")
-	private Instant certExpiresAt;
+	@Column(name = "active_cert_expires_at")
+	private Instant activeCertExpiresAt;
 
 	@Column(name = "provisioned_at")
 	private Instant provisionedAt;
@@ -49,16 +47,14 @@ public class Device {
 
 	public Device(String deviceId) {
 		this.deviceId = deviceId;
-		this.status = DeviceStatus.UNBOUND;
+		this.status = DeviceStatus.UNPROVISIONED;
 	}
 
-	/** Binds the device to its owner and its newly issued certificate, and makes it ACTIVE. */
-	public void provision(String ownerUserId, String certSerialNumber, String certThumbprint, Instant certExpiresAt,
-			Instant now) {
-		this.ownerUserId = ownerUserId;
-		this.certSerialNumber = certSerialNumber;
-		this.certThumbprint = certThumbprint;
-		this.certExpiresAt = certExpiresAt;
+	/** Records the newly issued certificate and makes the device ACTIVE. */
+	public void provision(String certSerial, String certThumbprint, Instant certExpiresAt, Instant now) {
+		this.activeCertSerial = certSerial;
+		this.activeCertThumbprint = certThumbprint;
+		this.activeCertExpiresAt = certExpiresAt;
 		this.provisionedAt = now;
 		this.lastSeenAt = null;
 		this.status = DeviceStatus.ACTIVE;
@@ -68,16 +64,12 @@ public class Device {
 		return this.deviceId;
 	}
 
-	public String getOwnerUserId() {
-		return this.ownerUserId;
+	public String getActiveCertSerial() {
+		return this.activeCertSerial;
 	}
 
-	public String getCertSerialNumber() {
-		return this.certSerialNumber;
-	}
-
-	public String getCertThumbprint() {
-		return this.certThumbprint;
+	public String getActiveCertThumbprint() {
+		return this.activeCertThumbprint;
 	}
 
 	public DeviceStatus getStatus() {
@@ -88,8 +80,8 @@ public class Device {
 		this.status = status;
 	}
 
-	public Instant getCertExpiresAt() {
-		return this.certExpiresAt;
+	public Instant getActiveCertExpiresAt() {
+		return this.activeCertExpiresAt;
 	}
 
 	public Instant getProvisionedAt() {

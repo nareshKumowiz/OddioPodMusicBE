@@ -1,6 +1,7 @@
 package com.oddiopod.music.claim;
 
 import java.time.Instant;
+import java.util.UUID;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -18,22 +19,24 @@ import org.hibernate.type.SqlTypes;
 public class ClaimToken {
 
 	@Id
-	@Column(name = "token_hash")
+	@JdbcTypeCode(SqlTypes.CHAR)
+	@Column(name = "token_hash", length = 64)
 	private String tokenHash;
 
 	@Column(name = "user_id", nullable = false)
-	private String userId;
+	private UUID userId;
 
 	@Enumerated(EnumType.STRING)
-	@JdbcTypeCode(SqlTypes.VARCHAR)
-	@Column(nullable = false)
+	@JdbcTypeCode(SqlTypes.NAMED_ENUM)
+	@Column(nullable = false, columnDefinition = "claim_token_status")
 	private ClaimTokenStatus status;
 
 	@Column(name = "expires_at", nullable = false)
 	private Instant expiresAt;
 
-	@Column(name = "used_by_device_id")
-	private String usedByDeviceId;
+	/** The pod that used the token; null until then. */
+	@Column(name = "device_id")
+	private String deviceId;
 
 	@Column(name = "created_at", nullable = false)
 	private Instant createdAt;
@@ -44,7 +47,7 @@ public class ClaimToken {
 	protected ClaimToken() {
 	}
 
-	public ClaimToken(String tokenHash, String userId, Instant createdAt, Instant expiresAt) {
+	public ClaimToken(String tokenHash, UUID userId, Instant createdAt, Instant expiresAt) {
 		this.tokenHash = tokenHash;
 		this.userId = userId;
 		this.status = ClaimTokenStatus.UNUSED;
@@ -56,7 +59,7 @@ public class ClaimToken {
 		return this.tokenHash;
 	}
 
-	public String getUserId() {
+	public UUID getUserId() {
 		return this.userId;
 	}
 
@@ -68,8 +71,8 @@ public class ClaimToken {
 		return this.expiresAt;
 	}
 
-	public String getUsedByDeviceId() {
-		return this.usedByDeviceId;
+	public String getDeviceId() {
+		return this.deviceId;
 	}
 
 	public Instant getCreatedAt() {

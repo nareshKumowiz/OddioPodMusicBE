@@ -1,8 +1,10 @@
 package com.oddiopod.music.account;
 
+import java.util.UUID;
+
 import org.springframework.data.jpa.repository.JpaRepository;
 
-public interface UserAccountRepository extends JpaRepository<UserAccount, String> {
+public interface UserAccountRepository extends JpaRepository<UserAccount, UUID> {
 
 	boolean existsByEmailIgnoreCase(String email);
 

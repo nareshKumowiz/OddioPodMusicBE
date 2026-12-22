@@ -4,6 +4,7 @@ import com.oddiopod.music.account.EmailAlreadyRegisteredException;
 import com.oddiopod.music.account.UserNotFoundException;
 import com.oddiopod.music.claim.ClaimTokenRejectedException;
 import com.oddiopod.music.device.DeviceAlreadyRegisteredException;
+import com.oddiopod.music.device.UserAlreadyHasDeviceException;
 import com.oddiopod.music.pki.InvalidCsrException;
 import com.oddiopod.music.storage.InvalidFileNameException;
 import com.oddiopod.music.storage.MusicFileNotFoundException;
@@ -55,7 +56,12 @@ public class ApiExceptionHandler {
 		return problem(HttpStatus.CONFLICT, "Device already registered", ex.getMessage());
 	}
 
-	/** Two requests raced to create the same row (same device or email). */
+	@ExceptionHandler(UserAlreadyHasDeviceException.class)
+	ProblemDetail userHasDevice(UserAlreadyHasDeviceException ex) {
+		return problem(HttpStatus.CONFLICT, "User already has a device", ex.getMessage());
+	}
+
+	/** Two requests raced to create the same row (same device, owner or email). */
 	@ExceptionHandler(DataIntegrityViolationException.class)
 	ProblemDetail conflict(DataIntegrityViolationException ex) {
 		return problem(HttpStatus.CONFLICT, "Conflict", "The request conflicts with a record that already exists.");

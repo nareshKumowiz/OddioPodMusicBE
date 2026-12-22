@@ -4,10 +4,39 @@
 # Serves https://localhost:8443 with mTLS for pods. Music comes from ./music (next to this file).
 # Use another folder or port without editing this file:
 #   MUSIC_HOST_DIR=~/Music/oddiopod HOST_PORT=9443 docker compose up --build
+#
+# Only the database, for running the server from the jar or an IDE:
+#   docker compose up -d postgres
 services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: oddiopod
+      POSTGRES_USER: oddiopod
+      # Development default. Set DB_PASSWORD before the first start to use another one.
+      POSTGRES_PASSWORD: "${DB_PASSWORD:-oddiopod}"
+    ports:
+      # Reachable from this machine only.
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
+    volumes:
+      # Users, claim tokens, devices and certificates. Survives restarts.
+      - "oddiopod-postgres:/var/lib/postgresql/data"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U oddiopod -d oddiopod"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
   music-server:
     build: .
     image: oddiopod/music-server:0.0.1
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres
+      DB_PASSWORD: "${DB_PASSWORD:-oddiopod}"
     ports:
       - "${HOST_PORT:-8443}:8443"
     volumes:
@@ -15,9 +44,7 @@ services:
       - "${MUSIC_HOST_DIR:-./music}:/music:ro"
       # Dev PKI from scripts/dev-pki.sh: server TLS certificate and the device CA.
       - "${PKI_HOST_DIR:-./dev-pki}:/pki:ro"
-      # H2 database: users, claim tokens, devices. Survives restarts.
-      - "oddiopod-data:/data"
     restart: unless-stopped
 
 volumes:
-  oddiopod-data:
+  oddiopod-postgres:
