@@ -1,15 +1,23 @@
+# scripts/dev-pki.sh          (once, creates ./dev-pki)
 # docker compose up --build
 #
-# Serves the music in ./music (next to this file) on http://localhost:8080.
+# Serves https://localhost:8443 with mTLS for pods. Music comes from ./music (next to this file).
 # Use another folder or port without editing this file:
-#   MUSIC_HOST_DIR=~/Music/oddiopod HOST_PORT=9090 docker compose up --build
+#   MUSIC_HOST_DIR=~/Music/oddiopod HOST_PORT=9443 docker compose up --build
 services:
   music-server:
     build: .
     image: oddiopod/music-server:0.0.1
     ports:
-      - "${HOST_PORT:-8080}:8080"
+      - "${HOST_PORT:-8443}:8443"
     volumes:
       # Read-only: the server never writes to the music folder.
       - "${MUSIC_HOST_DIR:-./music}:/music:ro"
+      # Dev PKI from scripts/dev-pki.sh: server TLS certificate and the device CA.
+      - "${PKI_HOST_DIR:-./dev-pki}:/pki:ro"
+      # H2 database: users, claim tokens, devices. Survives restarts.
+      - "oddiopod-data:/data"
     restart: unless-stopped
+
+volumes:
+  oddiopod-data:

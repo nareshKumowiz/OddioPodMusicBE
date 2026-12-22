@@ -15,6 +15,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import com.oddiopod.music.support.TestPki;
+
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpHeaders;
@@ -26,6 +28,8 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -55,6 +59,7 @@ class MusicFileControllerTests {
 		Files.writeString(OUTSIDE_DIR.resolve("secret.mp3"), "outside the music folder");
 		Files.createSymbolicLink(MUSIC_DIR.resolve("escape.mp3"), OUTSIDE_DIR.resolve("secret.mp3"));
 		registry.add("music.storage.dir", MUSIC_DIR::toString);
+		TestPki.register(registry);
 	}
 
 	@AfterAll
@@ -71,7 +76,12 @@ class MusicFileControllerTests {
 
 	@BeforeEach
 	void setUp() {
-		this.mvc = MockMvcBuilders.webAppContextSetup(this.context).build();
+		// These tests are about downloads, so every request runs as an authenticated pod. How a
+		// certificate becomes ROLE_DEVICE is tested in OnboardingFlowTests.
+		this.mvc = MockMvcBuilders.webAppContextSetup(this.context)
+			.apply(springSecurity())
+			.defaultRequest(get("/").with(user("esp32-a4cf1289b01c").roles("DEVICE")))
+			.build();
 	}
 
 	@Test

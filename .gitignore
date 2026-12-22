@@ -41,3 +41,8 @@ build/
 
 ### Network-specific CA certificates (see docker/certs/README.md) ###
 docker/certs/*.crt
+
+### Local dev data (see scripts/dev-pki.sh and scripts/simulate-pod.sh) ###
+/dev-pki/
+/data/
+/pod-sim/

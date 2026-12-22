@@ -2,11 +2,12 @@
 #
 # OddioPod music server image.
 #
+#   scripts/dev-pki.sh                     # once: dev CA, server and claim certificates
 #   docker build -t oddiopod/music-server:0.0.1 .
-#   docker run -p 8080:8080 -v /path/to/music:/music:ro oddiopod/music-server:0.0.1
+#   docker run -p 8443:8443 -v /path/to/music:/music:ro -v "$PWD/dev-pki":/pki:ro \
+#     -v oddiopod-data:/data oddiopod/music-server:0.0.1
 #
-# The server reads music from /music inside the container. Mount your folder there, or set
-# MUSIC_DIR / pass --music.storage.dir=<path> to use a different path.
+# Inside the container: music in /music, PKI files in /pki, the H2 database in /data.
 
 # ---- Build stage: compile and package the jar -------------------------------------------
 # Runs on the builder's own platform: the jar is the same for every CPU, so multi-platform
@@ -45,22 +46,24 @@ LABEL org.opencontainers.image.title="oddiopod-music-server" \
 # list) when no folder is mounted.
 RUN groupadd --system --gid 10001 app \
  && useradd --system --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app \
- && mkdir -p /music \
- && chown app:app /music
+ && mkdir -p /music /pki /data \
+ && chown app:app /music /data
 
 WORKDIR /app
 COPY --from=build /workspace/app.jar /app/app.jar
 
 ENV MUSIC_DIR=/music \
-    SERVER_PORT=8080 \
+    PKI_DIR=/pki \
+    DATA_DIR=/data \
+    SERVER_PORT=8443 \
     JAVA_OPTS="-XX:MaxRAMPercentage=75"
 
-EXPOSE 8080
-VOLUME ["/music"]
+EXPOSE 8443
+VOLUME ["/music", "/data"]
 USER app
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=30s --retries=3 \
-  CMD curl -fsS "http://localhost:${SERVER_PORT}/actuator/health" > /dev/null || exit 1
+  CMD curl -fsSk "https://localhost:${SERVER_PORT}/actuator/health" > /dev/null || exit 1
 
 # Arguments after the image name are passed to Spring Boot, for example
 #   docker run ... oddiopod/music-server:0.0.1 --music.storage.dir=/data/songs
