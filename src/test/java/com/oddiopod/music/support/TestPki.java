@@ -81,6 +81,9 @@ public final class TestPki {
 		write("server.crt", server);
 		write("server.key", pkcs8(serverKeys.getPrivate()));
 		write("claim.crt", this.claim);
+		Path jwtSecret = this.dir.resolve("jwt.secret");
+		Files.writeString(jwtSecret, "test-secret-test-secret-test-secret");
+		jwtSecret.toFile().deleteOnExit();
 		Files.writeString(this.dir.resolve("ca-chain.crt"), Certificates.toPem(this.intermediate, this.root));
 	}
 

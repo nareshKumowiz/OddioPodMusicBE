@@ -2,6 +2,7 @@ package com.oddiopod.music.web;
 
 import com.oddiopod.music.account.EmailAlreadyRegisteredException;
 import com.oddiopod.music.account.UserNotFoundException;
+import com.oddiopod.music.auth.SignInException;
 import com.oddiopod.music.claim.ClaimTokenRejectedException;
 import com.oddiopod.music.device.DeviceAlreadyRegisteredException;
 import com.oddiopod.music.device.UserAlreadyHasDeviceException;
@@ -37,6 +38,11 @@ public class ApiExceptionHandler {
 	@ExceptionHandler(EmailAlreadyRegisteredException.class)
 	ProblemDetail emailTaken(EmailAlreadyRegisteredException ex) {
 		return problem(HttpStatus.CONFLICT, "Email already registered", ex.getMessage());
+	}
+
+	@ExceptionHandler(SignInException.class)
+	ProblemDetail signInFailed(SignInException ex) {
+		return problem(ex.getStatus(), ex.getTitle(), ex.getMessage());
 	}
 
 	@ExceptionHandler(ClaimTokenRejectedException.class)

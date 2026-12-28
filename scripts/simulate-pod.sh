@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 #
-# Plays the mobile app and a pod through onboarding phases 1 and 2, against a running server:
+# Plays the mobile app and a pod through onboarding phases 1 and 2, against a running server with
+# the "dev" profile:
 #
-#   Phase 1  app:  POST /api/v1/auth/signup                 -> claimToken
+#   Phase 1  app:  POST /api/v1/auth/login with a simulated Google sign-in -> access token
+#            app:  POST /api/v1/users/me/claim-tokens       -> claimToken
 #   Phase 2  pod:  make a P-256 key and CSR (CN=esp32-<mac>)
 #            pod:  POST /api/v1/devices/provision with the claim cert -> permanent certificate
 #   After    pod:  GET  /api/v1/files with its own certificate, download a file in 4 KB parts,
@@ -15,7 +17,7 @@
 set -euo pipefail
 
 BASE_URL="${BASE_URL:-https://localhost:8443}"
-PKI_DIR="${PKI_DIR:-./dev-pki}"
+export PKI_DIR="${PKI_DIR:-./dev-pki}"
 MAC="$(echo "${1:-$(openssl rand -hex 6)}" | tr -d ':-' | tr 'A-F' 'a-f')"
 DEVICE_ID="esp32-$MAC"
 POD="${OUT_DIR:-./pod-sim}/$DEVICE_ID"
@@ -31,12 +33,18 @@ mkdir -p "$POD"
 api() { curl -sS --cacert "$PKI_DIR/root.crt" "$@"; }
 step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 
-step "Phase 1: app signs up $EMAIL and gets a claim token"
-SIGNUP=$(api -f -X POST "$BASE_URL/api/v1/auth/signup" -H 'Content-Type: application/json' \
-  -d "$(jq -n --arg e "$EMAIL" '{email: $e, name: "Pod Tester"}')")
-echo "$SIGNUP" | jq '.claimToken = (.claimToken[0:6] + "...")'
-USER_ID=$(echo "$SIGNUP" | jq -r .userId)
-CLAIM_TOKEN=$(echo "$SIGNUP" | jq -r .claimToken)
+step "Phase 1: app signs in $EMAIL with Google (simulated)"
+ID_TOKEN=$("$(dirname "$0")/simulate-google-token.sh" "$EMAIL" "Pod Tester")
+LOGIN=$(api --fail-with-body -X POST "$BASE_URL/api/v1/auth/login" -H 'Content-Type: application/json' \
+  -d "$(jq -n --arg t "$ID_TOKEN" '{provider: "GOOGLE", idToken: $t}')") \
+  || { echo "$LOGIN" >&2; echo "Is the server running with SPRING_PROFILES_ACTIVE=dev?" >&2; exit 1; }
+echo "$LOGIN" | jq '{userId, email, newUser}'
+APP=(-H "Authorization: Bearer $(echo "$LOGIN" | jq -r .tokens.accessToken)")
+
+step "Phase 1: app gets a claim token"
+CLAIM=$(api -f -X POST "${APP[@]}" "$BASE_URL/api/v1/users/me/claim-tokens")
+echo "$CLAIM" | jq '.claimToken |= .[0:6] + "..."'
+CLAIM_TOKEN=$(echo "$CLAIM" | jq -r .claimToken)
 echo "(The app would now send {ssid, password, claimToken} to the pod over BLE.)"
 
 step "Phase 2: pod $DEVICE_ID makes its key pair and CSR"
@@ -59,7 +67,7 @@ openssl x509 -in "$POD/device.crt" -noout -subject -issuer -enddate
 echo "(The pod saves device.key and device.crt in certs_nvs and reconnects with them.)"
 
 step "App checks the user's devices"
-api -f "$BASE_URL/api/v1/users/$USER_ID/devices" | jq .
+api -f "${APP[@]}" "$BASE_URL/api/v1/users/me/devices" | jq .
 
 step "Normal mode: pod lists files with its own certificate"
 DEV=(--cert "$POD/device.crt" --key "$POD/device.key")

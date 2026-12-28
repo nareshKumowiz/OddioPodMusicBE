@@ -9,6 +9,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
+import com.oddiopod.music.security.Roles;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
@@ -33,6 +34,10 @@ public class Device {
 	@Column(nullable = false, columnDefinition = "device_status")
 	private DeviceStatus status;
 
+	/** One of {@link Roles}: what the pod may do once its certificate is accepted. */
+	@Column(nullable = false)
+	private String role;
+
 	@Column(name = "active_cert_expires_at")
 	private Instant activeCertExpiresAt;
 
@@ -48,6 +53,7 @@ public class Device {
 	public Device(String deviceId) {
 		this.deviceId = deviceId;
 		this.status = DeviceStatus.UNPROVISIONED;
+		this.role = Roles.DEVICE;
 	}
 
 	/** Records the newly issued certificate and makes the device ACTIVE. */
@@ -78,6 +84,10 @@ public class Device {
 
 	public void setStatus(DeviceStatus status) {
 		this.status = status;
+	}
+
+	public String getRole() {
+		return this.role;
 	}
 
 	public Instant getActiveCertExpiresAt() {

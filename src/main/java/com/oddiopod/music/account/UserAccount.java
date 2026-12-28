@@ -8,7 +8,9 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
-/** A buyer account. Dummy for now: no password, created by the dev sign-up endpoint. */
+import com.oddiopod.music.security.Roles;
+
+/** A mobile app user, created at their first sign-in with Google or Apple. */
 @Entity
 @Table(name = "users")
 public class UserAccount {
@@ -16,11 +18,16 @@ public class UserAccount {
 	@Id
 	private UUID id;
 
-	@Column(nullable = false, unique = true)
+	/** Lower case and verified by the sign-in provider, or null if the provider gave none. */
+	@Column(unique = true)
 	private String email;
 
 	@Column(name = "display_name")
 	private String displayName;
+
+	/** One of {@link Roles}. */
+	@Column(nullable = false)
+	private String role;
 
 	@Column(name = "created_at", nullable = false)
 	private Instant createdAt;
@@ -32,6 +39,7 @@ public class UserAccount {
 		this.id = UUID.randomUUID();
 		this.email = email;
 		this.displayName = displayName;
+		this.role = Roles.USER;
 		this.createdAt = createdAt;
 	}
 
@@ -45,6 +53,10 @@ public class UserAccount {
 
 	public String getDisplayName() {
 		return this.displayName;
+	}
+
+	public String getRole() {
+		return this.role;
 	}
 
 	public Instant getCreatedAt() {

@@ -2,6 +2,7 @@ package com.oddiopod.music.device;
 
 import java.nio.file.Files;
 
+import com.oddiopod.music.support.TestIdTokens;
 import com.oddiopod.music.support.TestPki;
 import org.junit.jupiter.api.Test;
 
@@ -18,10 +19,11 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** Dummy user endpoints switched off, and a low provisioning rate limit. */
-@SpringBootTest(properties = { "oddiopod.dev-api.enabled=false", "oddiopod.provision.requests-per-minute=3" })
+/** Default settings, without the {@code dev} profile, and a low provisioning rate limit. */
+@SpringBootTest(properties = "oddiopod.provision.requests-per-minute=3")
 @AutoConfigureMockMvc
 class ProductionSettingsTests {
 
@@ -36,11 +38,21 @@ class ProductionSettingsTests {
 	private MockMvc mvc;
 
 	@Test
-	void devUserEndpointsCanBeSwitchedOff() throws Exception {
+	void simulatedSignInsAreNotAcceptedByDefault() throws Exception {
+		this.mvc
+			.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
+				.content(TestIdTokens.loginJson("GOOGLE", TestIdTokens.google("s", "a@example.com"))))
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.title").value("Sign-in provider not available"));
+	}
+
+	@Test
+	void theOldEndpointsWithoutLoginAreGone() throws Exception {
+		String id = "7f0c2f0e-0000-4000-8000-000000000000";
 		this.mvc.perform(post("/api/v1/auth/signup").contentType(MediaType.APPLICATION_JSON)
 			.content("{\"email\":\"a@example.com\"}")).andExpect(status().isForbidden());
-		this.mvc.perform(post("/api/v1/users/x/claim-tokens")).andExpect(status().isForbidden());
-		this.mvc.perform(get("/api/v1/users/x/devices")).andExpect(status().isForbidden());
+		this.mvc.perform(post("/api/v1/users/{id}/claim-tokens", id)).andExpect(status().isUnauthorized());
+		this.mvc.perform(get("/api/v1/users/{id}/devices", id)).andExpect(status().isUnauthorized());
 	}
 
 	@Test

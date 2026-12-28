@@ -26,8 +26,9 @@ import org.springframework.stereotype.Service;
  * <ul>
  * <li>CN equal to the shared claim identity: {@code ROLE_PROVISION}.</li>
  * <li>Otherwise the CN must be a device in the database whose status is ACTIVE <em>and</em> whose
- * stored thumbprint equals the presented certificate's: {@code ROLE_DEVICE}. Matching the
- * thumbprint, not just the CN, means an old or revoked certificate for the same pod is refused.</li>
+ * stored thumbprint equals the presented certificate's. It gets the role stored in
+ * {@code devices.role}, normally {@code ROLE_DEVICE}. Matching the thumbprint, not just the CN, means
+ * an old or revoked certificate for the same pod is refused.</li>
  * </ul>
  * Anything else is refused, and the request continues as anonymous (403 on protected paths).
  */
@@ -71,7 +72,7 @@ public class DeviceAuthenticationService implements AuthenticationUserDetailsSer
 		}
 		Instant now = Instant.now();
 		this.devices.touchLastSeen(cn, now, now.minus(LAST_SEEN_RESOLUTION));
-		return user(cn, Roles.DEVICE);
+		return user(cn, device.getRole());
 	}
 
 	private static UserDetails user(String name, String role) {

@@ -46,3 +46,4 @@ docker/certs/*.crt
 /dev-pki/
 /data/
 /pod-sim/
+/app-sim/

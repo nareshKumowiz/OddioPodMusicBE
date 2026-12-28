@@ -1,9 +1,11 @@
 # OddioPod Music Server
 
-A Spring Boot 4.2 (Java 17+) backend for OddioPod. It does two things:
+A Spring Boot 4.2 (Java 17+) backend for OddioPod. It does three things:
 
-- **Onboarding (Phase 1 and 2 of the device security design).** The mobile app signs a user up
-  and gets a one-time claim token. The pod sends that token and a CSR to the server over mTLS,
+- **App sign-in.** The mobile app signs users in with Google or Apple and
+  gets access and refresh tokens from this server.
+- **Onboarding (Phase 1 and 2 of the device security design).** The signed-in app gets a one-time
+  claim token and hands it to the pod. The pod sends that token and a CSR to the server over mTLS,
   using the shared claim certificate, and gets back its own permanent client certificate.
 - **Music downloads.** Provisioned pods download files with their own certificate, whole or in
   parts with HTTP range requests (including `multipart/byteranges`).
@@ -18,16 +20,28 @@ development, `scripts/dev-pki.sh` makes them. See
 scripts/dev-pki.sh                 # once: creates ./dev-pki (git-ignored)
 docker compose up -d postgres      # PostgreSQL on localhost:5432
 ./mvnw clean package -DskipTests
-java -jar target/music-server-0.0.1-SNAPSHOT.jar
+SPRING_PROFILES_ACTIVE=dev java -jar target/music-server-0.0.1-SNAPSHOT.jar
 ```
 
-Then try the whole onboarding flow against the running server (needs `curl`, `openssl`, `jq`):
+The `dev` profile makes the server accept simulated Google sign-ins, which the scripts below need.
+**Never use it on a server that others can reach.**
+
+Then try it against the running server (needs `curl`, `openssl`, `jq`):
 
 ```bash
-scripts/simulate-pod.sh
+scripts/simulate-app.sh    # plays the mobile app: Google sign-in, access and refresh tokens, logout
+scripts/simulate-pod.sh    # plays the app and a pod: sign-in, provisioning, music download
 ```
 
-See [Onboarding: phase 1 and 2](#onboarding-phase-1-and-2) for what it does step by step.
+To follow the set-up of a pod from both sides, run these two in separate terminals instead:
+
+```bash
+scripts/simulate-app-setup.sh    # terminal 1, the app: sign-up, claim token, Wi-Fi details to the pod
+scripts/simulate-pod-setup.sh    # terminal 2, the pod: joins the Wi-Fi, provisions itself, lists files
+```
+
+See [App sign-in](#app-sign-in) and [Onboarding: phase 1 and 2](#onboarding-phase-1-and-2) for what
+they do step by step.
 
 Choose the music folder when you start the server. Use any one of these; the first one found wins:
 
@@ -43,12 +57,12 @@ MUSIC_DIR=/srv/oddiopod/music java -jar target/music-server-0.0.1-SNAPSHOT.jar
 ```
 
 The server **refuses to start** if the folder does not exist or cannot be read, if the PKI
-files are missing, or if it cannot reach the database.
+files or `jwt.secret` are missing, or if it cannot reach the database.
 
 During development you can skip building the jar:
 
 ```bash
-MUSIC_DIR=/path/to/music ./mvnw spring-boot:run
+SPRING_PROFILES_ACTIVE=dev MUSIC_DIR=/path/to/music ./mvnw spring-boot:run
 ```
 
 | Setting | Env variable | Default |
@@ -59,10 +73,13 @@ MUSIC_DIR=/path/to/music ./mvnw spring-boot:run
 | `oddiopod.pki.dir` | `PKI_DIR` | `./dev-pki` |
 | PostgreSQL host, port, database | `DB_HOST`, `DB_PORT`, `DB_NAME` | `localhost`, `5432`, `oddiopod` |
 | PostgreSQL user, password | `DB_USER`, `DB_PASSWORD` | `oddiopod`, `oddiopod` (development only) |
-| `oddiopod.claim.ttl` | `ODDIOPOD_CLAIM_TTL` | `24h` |
+| `oddiopod.claim.ttl` | `ODDIOPOD_CLAIM_TTL` | `30m` |
 | `oddiopod.pki.device-cert-validity` | `ODDIOPOD_PKI_DEVICE_CERT_VALIDITY` | `365d` |
 | `oddiopod.provision.requests-per-minute` | `ODDIOPOD_PROVISION_REQUESTS_PER_MINUTE` | `10` |
-| `oddiopod.dev-api.enabled` | `ODDIOPOD_DEV_API_ENABLED` | `true` |
+| Our app's client ids at each provider, separated by commas | `GOOGLE_CLIENT_IDS`, `APPLE_CLIENT_IDS` | none: the provider is off |
+| `oddiopod.auth.jwt-secret-file` | `JWT_SECRET_FILE` | `jwt.secret` in the PKI folder |
+| `oddiopod.auth.access-token-ttl` | `ODDIOPOD_AUTH_ACCESS_TOKEN_TTL` | `15m` |
+| `oddiopod.auth.refresh-token-ttl` | `ODDIOPOD_AUTH_REFRESH_TOKEN_TTL` | `30d` since last use |
 
 ## Run it with Docker
 
@@ -121,6 +138,8 @@ MUSIC_HOST_DIR=/path/to/your/music docker compose up --build -d
   some files in. It is git-ignored.
 - If port 8443 is taken, add `HOST_PORT=9443` before the command, and use 9443 in the URLs below.
 - This also starts PostgreSQL. If port 5432 is taken, add `DB_PORT=5433`.
+- Compose uses the `dev` profile, which accepts simulated Google sign-ins. On a server that others can
+  reach, switch it off with `SPRING_PROFILES_ACTIVE=` in front of the command.
 - Users, claim tokens, devices and certificates are kept in the `oddiopod-postgres` Docker volume.
   `docker compose down -v` deletes them.
 - On Windows (PowerShell), set the variables first:
@@ -134,7 +153,7 @@ docker compose ps
 
 After about 30 seconds the status shows `(healthy)`.
 
-**7. Use it.** Run the onboarding simulator, which signs up, provisions a fake pod and downloads
+**7. Use it.** Run the onboarding simulator, which signs in, provisions a fake pod and downloads
 a file with the pod's certificate:
 
 ```bash
@@ -166,7 +185,8 @@ docker compose down      # stop and remove the container
 | `Cannot connect to the Docker daemon` | Docker isn't running. Run `colima start` on Mac, or open Docker Desktop. |
 | `docker: unknown command: docker compose` or `compose build requires buildx` | The Compose or Buildx plugin isn't found. On Mac, redo step 1. |
 | `PKIX path building failed` during the build | See step 3. |
-| `CA file ... is missing` in the logs | Run `scripts/dev-pki.sh` (step 4). |
+| `CA file ... is missing` or `Access token secret ... is missing` in the logs | Run `scripts/dev-pki.sh` (step 4). It adds what is missing and keeps the rest. |
+| `Sign-in with GOOGLE is not set up on this server` | Start the server with `SPRING_PROFILES_ACTIVE=dev`, or set `GOOGLE_CLIENT_IDS`. |
 | `curl: (60) SSL certificate problem` | Pass `--cacert dev-pki/root.crt`. |
 
 ### Settings inside the container
@@ -176,6 +196,8 @@ docker compose down      # stop and remove the container
 | `MUSIC_DIR` | `/music` | music folder inside the container |
 | `PKI_DIR` | `/pki` | PKI files (mount `dev-pki/` here) |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | see [Run it](#run-it) | PostgreSQL connection (Compose sets the host and password) |
+| `SPRING_PROFILES_ACTIVE` | none; `dev` in Compose | `dev` accepts simulated Google sign-ins |
+| `GOOGLE_CLIENT_IDS`, `APPLE_CLIENT_IDS` | none | switch a sign-in provider on |
 | `SERVER_PORT` | `8443` | port inside the container |
 | `JAVA_OPTS` | `-XX:MaxRAMPercentage=75` | JVM flags |
 
@@ -186,14 +208,146 @@ Anything after the image name goes to Spring Boot:
 ```bash
 docker run -d --name music-server -p 8443:8443 -v /path/to/your/music:/music:ro \
   -v "$PWD/dev-pki":/pki:ro -e DB_HOST=db.example.com -e DB_PASSWORD=secret \
+  -e GOOGLE_CLIENT_IDS=1234.apps.googleusercontent.com \
   oddiopod/music-server:0.0.1 --logging.level.root=DEBUG
 ```
 
 The container reports its health from `/actuator/health`; `docker ps` shows `(healthy)`.
 
+## App sign-in
+
+There are no passwords. The app uses the Google or Apple SDK, which gives it an **ID token**:
+a statement signed by that provider saying who the person is. The app sends it to this server, which
+checks it and answers with its own tokens. Sign-up and sign-in are the same call; the account is
+created the first time.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant App as Mobile app
+    participant G as Google
+    participant Server as Spring Boot server
+    participant DB as Database
+
+    App->>G: Google SDK: "Sign in with Google"
+    G-->>App: ID token (signed by Google)
+    App->>Server: POST /api/v1/auth/login { provider, idToken }
+    Server->>G: get Google's public keys (cached)
+    Server->>Server: check signature, issuer, client id, expiry
+    Server->>DB: find the user by Google's id for them,<br/>or create one with role USER
+    Server-->>App: 200 { userId, newUser, tokens }
+
+    Note over App,Server: Every later call
+    App->>Server: Authorization: Bearer (access token)
+    Server->>DB: read users.role
+    Server-->>App: answer, or 401 once the token has expired
+
+    Note over App,Server: After a 401
+    App->>Server: POST /api/v1/auth/refresh { refreshToken }
+    Server-->>App: 200, a new access token and a new refresh token
+```
+
+| Token | Made by | Valid for | Used for |
+|---|---|---|---|
+| ID token | Google or Apple | about an hour | Only the login call |
+| Access token | this server (JWT signed with `jwt.secret`) | 15 minutes | `Authorization: Bearer …` on every user API call |
+| Refresh token | this server (random; only its hash is stored) | 30 days since last use | Getting the next access token |
+| Claim token | this server (random; only its hash is stored) | 30 minutes, one use | Handed to a pod; see [Onboarding](#onboarding-phase-1-and-2) |
+
+### `POST /api/v1/auth/login`
+
+```json
+{ "provider": "GOOGLE", "idToken": "eyJhbGciOi…", "name": "Asha" }
+```
+
+`provider` is `GOOGLE` or `APPLE`. `name` is optional and used only for a new user whose ID
+token has no name: Apple gives the name to the app only, and only the first time.
+
+`200`:
+
+```json
+{ "userId": "9c1f4272-…", "email": "asha@example.com", "name": "Asha", "newUser": true,
+  "tokens": { "accessToken": "eyJhbGciOi…", "accessTokenExpiresAt": "2026-12-28T12:15:00Z",
+              "refreshToken": "9uqqFid…43 chars", "refreshTokenExpiresAt": "2027-01-27T12:00:00Z" } }
+```
+
+| Problem | Response |
+|---|---|
+| ID token forged, expired, or made for another app | `401` |
+| Provider has no client id on this server | `400` |
+| Another account already has this email | `409` |
+| The provider's public keys cannot be downloaded | `503` |
+
+- **A user is recognised by the provider's permanent id (`sub`), not by email**, because emails change.
+- **Only an email that the provider has verified is saved.** `email` can be `null`.
+- **Accounts are not joined by email.** Someone who signed up with Google and later uses Apple with the
+  same email gets `409`, and should use Google again.
+
+### `POST /api/v1/auth/refresh`
+
+`{ "refreshToken": "…" }` returns `200` with a new `accessToken` and `refreshToken` (the `tokens` object
+above). **The app must save the new refresh token**: each one is replaced when it is used.
+
+- If the reply gets lost, or the app sends two requests at once, the old token still works for 60
+  seconds.
+- After that, using it again means that someone else may have a copy. That session is ended and the
+  user has to sign in again. Their other phones are not affected.
+- `401` means: sign in again.
+
+### `POST /api/v1/auth/logout`
+
+`{ "refreshToken": "…" }` ends that session: `204`. An access token that is already out still works
+until it expires (15 minutes at most), so the app should delete it.
+
+### `POST /api/v1/users/me/claim-tokens`
+
+Needs an access token. A one-time claim token for the signed-in user, to hand to a pod:
+`201 { "claimToken": "…", "expiresAt": "…" }`. It is 32 random bytes in base64url. Only its SHA-256
+hash is stored. It works once and expires after `oddiopod.claim.ttl` (30 minutes), so the app
+should ask for it during setup, once the user has entered the Wi-Fi password.
+
+### `GET /api/v1/users/me/devices`
+
+Needs an access token. The signed-in user's pods with their status, certificate serial, thumbprint,
+expiry, `provisionedAt` and `lastSeenAt`.
+
+### Trying it without the app
+
+`scripts/simulate-app.sh [email]` plays the app. In place of the Google SDK it uses
+`scripts/simulate-google-token.sh`, which signs an ID token like Google's with a key from
+`scripts/dev-pki.sh`. A server with the `dev` profile accepts that key as well as Google's own;
+everything after that check is the same code as for a real sign-in. The session is saved in
+`app-sim/session.json` (git-ignored), to try other calls by hand:
+
+```bash
+curl --cacert dev-pki/root.crt https://localhost:8443/api/v1/users/me/devices \
+  -H "Authorization: Bearer $(jq -r .accessToken app-sim/session.json)"
+```
+
+The same email is always the same simulated person.
+
+### Connecting the real app
+
+| Provider | What to do | State |
+|---|---|---|
+| Google | Create an OAuth client in Google Cloud. Set `GOOGLE_CLIENT_IDS` to the client id in the ID token's `aud` claim | Tested with simulated sign-ins; downloading Google's keys works. Not tried with a real Google account |
+| Apple | Set `APPLE_CLIENT_IDS` to the app's bundle id | Same code, tested with simulated tokens only |
+
+### Where it is in the code
+
+| Class or file (`auth/`) | Its job |
+|---|---|
+| `AuthController` | The login, refresh and logout endpoints |
+| `IdTokenVerifier` | Checks a provider's ID token. Google and Apple share this code and differ only in settings |
+| `SocialAccountService` | Finds or creates the user |
+| `SessionService` | Refresh tokens: replace, detect reuse, end a session |
+| `AccessTokenService` | Makes and checks access tokens, and reads the user's role |
+| `account/UserController` | The endpoints under `/api/v1/users/me` |
+| `security/SecurityConfig` | Access tokens for the user API, certificates for pods |
+
 ## Onboarding: phase 1 and 2
 
-The whole flow, from sign-up to the first music download:
+The whole flow, from a signed-in user to the first music download:
 
 ```mermaid
 sequenceDiagram
@@ -203,10 +357,10 @@ sequenceDiagram
     participant DB as Database (PostgreSQL)
     participant Pod as Pod (ESP32)
 
-    Note over App,Pod: Phase 1: sign-up and claim token
-    App->>Server: POST /api/v1/auth/signup { email, name }
-    Server->>DB: insert user, insert SHA-256(claimToken)<br/>status UNUSED, expires in 24 h
-    Server-->>App: 201 { userId, claimToken, claimTokenExpiresAt }
+    Note over App,Pod: Phase 1: sign-in (see App sign-in) and claim token
+    App->>Server: POST /api/v1/users/me/claim-tokens (access token)
+    Server->>DB: insert SHA-256(claimToken) for this user<br/>status UNUSED, expires in 30 min
+    Server-->>App: 201 { claimToken, expiresAt }
     App->>Pod: BLE: { ssid, password, claimToken }
 
     Note over App,Pod: Phase 2: first-boot provisioning over mTLS
@@ -222,15 +376,35 @@ sequenceDiagram
     Server-->>Pod: file list, then file parts (Range requests)
 ```
 
+### Trying the set-up from both sides
+
+`scripts/simulate-app-setup.sh` plays the app and `scripts/simulate-pod-setup.sh` plays the pod. Run each
+in its own terminal, in any order; the one that starts first waits for the other.
+
+| | App | Pod |
+|---|---|---|
+| 1 | Signs a new user up with a simulated Google sign-in | Waits for the app's message |
+| 2 | Gets a claim token | |
+| 3 | Sends the Wi-Fi details and the claim token to the pod | Joins the Wi-Fi |
+| 4 | Waits for the pod to appear in the user's account | Makes its key and CSR, and calls `/devices/provision` |
+| 5 | Shows the pod as `ACTIVE` | Saves its certificate and lists the music files with it |
+
+BLE and Wi-Fi are only simulated: the message is the file `pod-sim/ble-message.json`, and joining the
+Wi-Fi only checks that the server can be reached. The pod deletes the message once the server has accepted
+or refused the claim token. Each run makes a new user and a new pod, unless you pass an email to the app
+script or a MAC address to the pod script.
+
 ### Who can call what
 
-The server asks for a client certificate but does not require one (`client-auth=want`), so the
-mobile app can connect without one. Tomcat checks any certificate against `dev-pki/ca-chain.crt`;
+Pods prove who they are with a client certificate, the app with an access token. The server asks for
+a client certificate but does not require one (`client-auth=want`), so the app can connect without
+one. Tomcat checks any certificate against `dev-pki/ca-chain.crt`;
 Spring Security then gives it a role.
 
 | Path | Needs |
 |---|---|
-| `POST /api/v1/auth/signup`, `POST /api/v1/users/{id}/claim-tokens`, `GET /api/v1/users/{id}/devices` | nothing (**dummy**, see below) |
+| `POST /api/v1/auth/login`, `/refresh`, `/logout` | nothing: the ID token or refresh token is in the request |
+| `/api/v1/users/me/**` | an access token: `ROLE_USER`. Without a valid one: `401` |
 | `POST /api/v1/devices/provision` | the claim certificate (`CN=fleet-claim-cert`): `ROLE_PROVISION` |
 | `GET`/`HEAD /api/v1/files/**` | a device certificate whose SHA-256 thumbprint matches `devices.active_cert_thumbprint` and whose device is `ACTIVE`: `ROLE_DEVICE` |
 | `/actuator/health`, `/actuator/info` | nothing |
@@ -244,7 +418,7 @@ How a client certificate becomes a role (`DeviceAuthenticationService`):
 ```mermaid
 flowchart TD
     A["Request arrives on port 8443"] --> B{"Client certificate<br/>presented?"}
-    B -- no --> ANON["Anonymous: only open paths<br/>(sign-up, health); others 403"]
+    B -- no --> ANON["Anonymous: only open paths<br/>(login, health) or the<br/>user API with an access token"]
     B -- yes --> C{"Chains to dev-pki/ca-chain.crt?<br/>(checked by Tomcat)"}
     C -- no --> TLS["TLS handshake fails"]
     C -- yes --> D{"CN = fleet-claim-cert?"}
@@ -255,38 +429,9 @@ flowchart TD
     G -- no --> F403
     G -- yes --> H{"Thumbprint = devices.active_cert_thumbprint?"}
     H -- no --> F403
-    H -- yes --> DEV["ROLE_DEVICE<br/>update last_seen_at"]
+    H -- yes --> DEV["Role from devices.role: ROLE_DEVICE<br/>update last_seen_at"]
     DEV --> FILES["Music API serves the request"]
 ```
-
-### `POST /api/v1/auth/signup` (dummy)
-
-```json
-{ "email": "buyer@example.com", "name": "Buyer" }
-```
-
-`201`:
-
-```json
-{ "userId": "9c1f4272-…", "email": "buyer@example.com",
-  "claimToken": "D2DBnh…43 chars", "claimTokenExpiresAt": "2026-12-22T11:57:10Z" }
-```
-
-The claim token is 32 random bytes in base64url. Only its SHA-256 hash is stored. It works once
-and expires after `oddiopod.claim.ttl` (24 h). A used email gives `409`.
-
-**This is a stand-in for real sign-up:** there is no password and no JWT, and anyone who knows a
-user id can act as that user. Set `oddiopod.dev-api.enabled=false` to switch these endpoints off.
-
-### `POST /api/v1/users/{userId}/claim-tokens` (dummy)
-
-A fresh claim token for an existing user, for example after the first one expired.
-`201 { "claimToken": "…", "expiresAt": "…" }`, or `404` for an unknown user.
-
-### `GET /api/v1/users/{userId}/devices` (dummy)
-
-The user's pods with their status, certificate serial, thumbprint, expiry, `provisionedAt` and
-`lastSeenAt`. Lets the app (or you) check that provisioning worked.
 
 ### `POST /api/v1/devices/provision`
 
@@ -395,6 +540,8 @@ checks that they all chain together. The files go to `dev-pki/`:
 | `ca-chain.crt` | server | Intermediate + root. A client certificate must chain to these. |
 | `server.crt`, `server.key` | server | HTTPS on port 8443 |
 | `claim.crt`, `claim.key` | pod firmware | Calling `/devices/provision` |
+| `jwt.secret` | server | Not a certificate: signs the access tokens of app users |
+| `google-simulator.key`, `google-simulator-jwks.json` | scripts; server with the `dev` profile | Not certificates: signing and checking simulated Google sign-ins |
 
 The server finds them through `PKI_DIR` (default `./dev-pki`, `/pki` in Docker) and does not
 start if one it needs is missing.
@@ -405,7 +552,7 @@ start if one it needs is missing.
 2. It makes a CSR (certificate signing request): its public key and the name
    `CN=esp32-<12 lower-case hex digits of the MAC>`, signed with its private key.
 3. It calls `POST /api/v1/devices/provision` with the claim certificate, sending the CSR and the
-   claim token from sign-up.
+   claim token that the app gave it.
 4. `DeviceCsr` checks the CSR. Its signature proves that the pod holds the matching private key.
 5. `LocalCertificateAuthority` builds the certificate with BouncyCastle and signs it with
    `intermediate.key`. From the CSR it takes only the CN and the public key; everything else is
@@ -535,7 +682,8 @@ decides in this order:
 2. No device with this CN in `devices`: refused.
 3. The device's status is not `ACTIVE`: refused.
 4. The SHA-256 thumbprint of the certificate is not `devices.active_cert_thumbprint`: refused.
-5. Otherwise: `ROLE_DEVICE`, and `last_seen_at` is updated, at most once every 60 seconds so that
+5. Otherwise: the role in `devices.role`, which is `DEVICE` for every pod and becomes
+   `ROLE_DEVICE`. `last_seen_at` is also updated, at most once every 60 seconds so that
    downloading a file in many small parts does not write to the database each time.
 
 Why compare the thumbprint when the CA signature is already checked? A pod that is provisioned again
@@ -553,8 +701,10 @@ then answers with `403` on protected paths. The reason is only in the server log
 
 - `POST /api/v1/devices/provision` needs `ROLE_PROVISION`; `/api/v1/files/**` needs `ROLE_DEVICE`.
   The two roles don't overlap: a claim certificate cannot download, and a device certificate cannot
-  provision.
-- The health, info and dummy user endpoints are open. Everything else is `denyAll()`, so a new endpoint
+  provision. All roles are listed under [Roles](#roles).
+- The user API needs `ROLE_USER`, which comes from an access token (see [App sign-in](#app-sign-in)).
+  Access tokens are ignored on all other paths.
+- The health, info, login, refresh and logout endpoints are open. Everything else is `denyAll()`, so a new endpoint
   stays closed until someone adds a rule for it.
 - **Sessions are off (`STATELESS`).** Part 3 runs again for every request, so a status change in the
   database applies from the pod's next request, even on a connection that is already open.
@@ -688,14 +838,18 @@ longer be on the server. Provisioning, the database and the security code would 
 ### Database
 
 PostgreSQL 15 or newer. Flyway creates the tables on startup from
-`src/main/resources/db/migration/V1__init_schema.sql`. It follows the Phase 2 database design
-(V2.0), limited to what the server uses today:
+`src/main/resources/db/migration`. They follow the Phase 2 database design (V2.0), limited to what
+the server uses today, plus `roles`, `user_identities` and
+`refresh_tokens`, which the design does not have:
 
 | Table | Holds |
 |---|---|
-| `users` | accounts from sign-up |
+| `roles` | the roles a user or a pod can have |
+| `users` | app users, each with a role |
+| `user_identities` | which Google or Apple account belongs to which user |
+| `refresh_tokens` | SHA-256 hash, expiry and session of each refresh token |
 | `claim_tokens` | SHA-256 hash, status and expiry of each token, and the pod that used it |
-| `devices` | each pod's status, its current certificate, and when it was last seen |
+| `devices` | each pod's status, role, its current certificate, and when it was last seen |
 | `device_certificates` | every certificate issued; at most one per pod is current |
 | `user_devices` | who owns which pod, now and in the past; one active pod per user and one active user per pod |
 
@@ -708,9 +862,31 @@ docker compose exec postgres psql -U oddiopod -d oddiopod
 In the design, `claim_tokens.device_id` is required and points to the `manufactured_devices`
 allowlist. That is not built yet, so here it is empty until a pod uses the token.
 
+**Never edit a migration that has been committed.** Flyway notices the change and the server does not
+start. Add the next `V<number>__<name>.sql` instead.
+
+#### Roles
+
+| Role | Who has it | Where it comes from | What it can call today |
+|---|---|---|---|
+| `USER` | mobile app users | `users.role`, set at first sign-in | `/api/v1/users/me/**` |
+| `ADMIN` | nobody yet | `users.role` | Nothing yet |
+| `DEVICE` | provisioned pods | `devices.role`, set when provisioning | `/api/v1/files/**` |
+| `PROVISION` | pods that are not provisioned yet | the claim certificate, not a database row | `POST /api/v1/devices/provision` |
+
+The table lists the roles and stops an unknown one from being assigned. Which role may call which path
+is decided in `SecurityConfig`. To add a role:
+
+1. Insert it into `roles` in a new migration.
+2. Add it to `security/Roles.java`.
+3. Add a rule for it in `SecurityConfig`. Without one, the role gives no access.
+
+`user_devices.role` (`OWNER` / `MEMBER`) is something else: a user's relationship to one pod.
+
 ### Not built yet
 
-- Real sign-up and login for the app (JWT).
+- App: joining a Google and an Apple account of the same person, deleting an account, a rate limit on
+  sign-in, and any API for `ADMIN`.
 - A `manufactured_devices` allowlist. Until then, anything holding the claim certificate and a
   valid token can claim any `esp32-…` id that is not taken yet.
 - Certificate renewal, unbind (`X-Device-Action: RESET_PROVISIONING`), heartbeats and offline
@@ -782,8 +958,9 @@ podcurl -C - -O https://localhost:8443/api/v1/files/demo-track.mp3     # resume 
   changes.
 
 - Downloads need an `ACTIVE` device certificate (see [Who can call what](#who-can-call-what)).
-- The dummy user endpoints have no login. Don't expose this server publicly with
-  `oddiopod.dev-api.enabled=true`.
+- The user API needs an access token, and the user is always taken from it, never from the request.
+- Don't expose this server publicly with the `dev` profile: it accepts simulated sign-ins. Keep
+  `jwt.secret` private: anyone who has it can make access tokens for any user.
 
 ## Tests
 
@@ -799,12 +976,19 @@ export DOCKER_HOST="unix://$HOME/.colima/default/docker.sock"
 export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock
 ```
 
-45 tests. 29 cover whole, single-range, suffix-range and multi-range downloads, 416,
-`If-Range`, `304`, `HEAD`, unusual file names, path traversal, symlink escapes, and startup checks
-on the music folder. 16 cover onboarding: sign-up and claim tokens, provisioning (token used
-twice, expired or unknown, bad or forged CSRs, wrong key types and CNs, active, revoked and
-unbound devices, one device per user), which certificate gets which role, the rate limit, and switching off the dummy
-endpoints. The tests make their own throwaway PKI; they don't need `dev-pki/`.
+61 tests:
+
+- **29 for music:** whole, single-range, suffix-range and multi-range downloads, 416, `If-Range`, `304`,
+  `HEAD`, unusual file names, path traversal, symlink escapes, and startup checks on the music folder.
+- **16 for onboarding:** claim tokens, provisioning (token used twice, expired or unknown, bad or forged
+  CSRs, wrong key types and CNs, active, revoked and unbound devices, one device per user), which
+  certificate gets which role, stored roles, and the rate limit.
+- **16 for app sign-in:** new and returning users, forged, expired and foreign ID tokens, simultaneous
+  first sign-ins, emails used by another provider, access tokens, refresh token replacement and reuse,
+  logout, and downloading a provider's keys.
+
+The tests make their own throwaway certificates and keys; they don't need `dev-pki/`, and they never
+call Google or Apple.
 
 ### Behind a TLS-inspecting proxy (Cloudflare WARP / Zero Trust)
 

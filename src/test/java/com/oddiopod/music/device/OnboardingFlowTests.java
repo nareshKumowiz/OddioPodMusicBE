@@ -13,31 +13,39 @@ import java.util.List;
 import java.util.UUID;
 
 import com.jayway.jsonpath.JsonPath;
+import com.oddiopod.music.account.UserAccountRepository;
 import com.oddiopod.music.claim.ClaimToken;
 import com.oddiopod.music.claim.ClaimTokenRepository;
 import com.oddiopod.music.claim.ClaimTokenService;
 import com.oddiopod.music.claim.ClaimTokenStatus;
 import com.oddiopod.music.pki.Certificates;
+import com.oddiopod.music.security.Roles;
+import com.oddiopod.music.security.SecretTokens;
+import com.oddiopod.music.support.TestIdTokens;
 import com.oddiopod.music.support.TestPki;
 import org.junit.jupiter.api.Test;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.x509;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** Phase 1 (sign-up, claim token) and phase 2 (provisioning) through the real security chain. */
+/** Phase 1 (sign-in, claim token) and phase 2 (provisioning) through the real security chain. */
 @SpringBootTest
 @AutoConfigureMockMvc
 class OnboardingFlowTests {
@@ -45,6 +53,7 @@ class OnboardingFlowTests {
 	@DynamicPropertySource
 	static void properties(DynamicPropertyRegistry registry) throws Exception {
 		TestPki.register(registry);
+		TestIdTokens.register(registry);
 		Path music = Files.createTempDirectory("oddiopod-music");
 		Files.writeString(music.resolve("song.mp3"), "la la la");
 		registry.add("music.storage.dir", music::toString);
@@ -70,39 +79,32 @@ class OnboardingFlowTests {
 	@Autowired
 	private ClaimTokenService claimTokenService;
 
+	@Autowired
+	private UserAccountRepository users;
+
+	@Autowired
+	private JdbcTemplate jdbc;
+
 	// ---- Phase 1 --------------------------------------------------------------------------
 
 	@Test
-	void signupReturnsAClaimTokenAndStoresOnlyItsHash() throws Exception {
+	void claimTokensBelongToTheSignedInUserAndOnlyTheirHashIsStored() throws Exception {
 		Instant before = Instant.now();
 		Signup signup = signup();
 
 		assertThat(signup.claimToken()).matches("[A-Za-z0-9_-]{43}");
 		assertThat(this.claimTokens.findById(signup.claimToken())).isEmpty();
-		ClaimToken stored = this.claimTokens.findById(ClaimTokenService.hash(signup.claimToken())).orElseThrow();
+		ClaimToken stored = this.claimTokens.findById(SecretTokens.hash(signup.claimToken())).orElseThrow();
 		assertThat(stored.getUserId()).isEqualTo(signup.userId());
 		assertThat(stored.getStatus()).isEqualTo(ClaimTokenStatus.UNUSED);
-		assertThat(stored.getExpiresAt()).isBetween(before.plus(Duration.ofHours(24)).minusSeconds(5),
-				Instant.now().plus(Duration.ofHours(24)).plusSeconds(5));
-	}
+		assertThat(stored.getExpiresAt()).isBetween(before.plus(Duration.ofMinutes(30)).minusSeconds(5),
+				Instant.now().plus(Duration.ofMinutes(30)).plusSeconds(5));
 
-	@Test
-	void signupRejectsDuplicateAndInvalidEmails() throws Exception {
-		Signup signup = signup();
-		this.mvc.perform(post("/api/v1/auth/signup").contentType(MediaType.APPLICATION_JSON)
-			.content("{\"email\":\"" + signup.email().toUpperCase() + "\"}")).andExpect(status().isConflict());
-		this.mvc.perform(post("/api/v1/auth/signup").contentType(MediaType.APPLICATION_JSON)
-			.content("{\"email\":\"not-an-email\"}")).andExpect(status().isBadRequest());
-	}
-
-	@Test
-	void existingUserCanGetMoreClaimTokens() throws Exception {
-		Signup signup = signup();
-		this.mvc.perform(post("/api/v1/users/{id}/claim-tokens", signup.userId()))
+		// The user can ask for more, for example after one expired.
+		this.mvc.perform(post("/api/v1/users/me/claim-tokens").header(HttpHeaders.AUTHORIZATION, signup.bearer()))
 			.andExpect(status().isCreated())
-			.andExpect(jsonPath("$.claimToken").isString())
-			.andExpect(jsonPath("$.expiresAt").isString());
-		this.mvc.perform(post("/api/v1/users/{id}/claim-tokens", UUID.randomUUID())).andExpect(status().isNotFound());
+			.andExpect(jsonPath("$.claimToken").isNotEmpty())
+			.andExpect(jsonPath("$.expiresAt").isNotEmpty());
 	}
 
 	// ---- Phase 2 --------------------------------------------------------------------------
@@ -145,11 +147,15 @@ class OnboardingFlowTests {
 		assertThat(device.getActiveCertSerial()).isEqualTo(cert.getSerialNumber().toString(16));
 		assertThat(device.getActiveCertExpiresAt()).isEqualTo(cert.getNotAfter().toInstant());
 
-		ClaimToken token = this.claimTokens.findById(ClaimTokenService.hash(signup.claimToken())).orElseThrow();
+		ClaimToken token = this.claimTokens.findById(SecretTokens.hash(signup.claimToken())).orElseThrow();
 		assertThat(token.getStatus()).isEqualTo(ClaimTokenStatus.CONSUMED);
 		assertThat(token.getDeviceId()).isEqualTo(deviceId);
 
-		this.mvc.perform(get("/api/v1/users/{id}/devices", signup.userId()))
+		String someoneElse = signup().bearer();
+		this.mvc.perform(get("/api/v1/users/me/devices").header(HttpHeaders.AUTHORIZATION, someoneElse))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$").isEmpty());
+		this.mvc.perform(get("/api/v1/users/me/devices").header(HttpHeaders.AUTHORIZATION, signup.bearer()))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$[0].deviceId").value(deviceId))
 			.andExpect(jsonPath("$[0].status").value("ACTIVE"));
@@ -172,7 +178,7 @@ class OnboardingFlowTests {
 	@Test
 	void expiredClaimTokenIsRejectedAndMarkedExpired() throws Exception {
 		Signup signup = signup();
-		String hash = ClaimTokenService.hash(signup.claimToken());
+		String hash = SecretTokens.hash(signup.claimToken());
 		ClaimToken stored = this.claimTokens.findById(hash).orElseThrow();
 		this.claimTokens.delete(stored);
 		this.claimTokens.save(new ClaimToken(hash, signup.userId(), Instant.now().minus(Duration.ofDays(2)),
@@ -199,7 +205,7 @@ class OnboardingFlowTests {
 			.andExpect(status().isBadRequest());
 		provision(Certificates.toPem(PKI.claim), signup.claimToken()).andExpect(status().isBadRequest());
 
-		assertThat(this.claimTokens.findById(ClaimTokenService.hash(signup.claimToken())).orElseThrow().getStatus())
+		assertThat(this.claimTokens.findById(SecretTokens.hash(signup.claimToken())).orElseThrow().getStatus())
 			.isEqualTo(ClaimTokenStatus.UNUSED);
 		provision(csr(newDeviceId()), signup.claimToken()).andExpect(status().isCreated());
 	}
@@ -256,7 +262,7 @@ class OnboardingFlowTests {
 		provision(csr(second), token).andExpect(status().isConflict())
 			.andExpect(jsonPath("$.title").value("User already has a device"));
 		assertThat(this.devices.existsById(second)).isFalse();
-		assertThat(this.claimTokens.findById(ClaimTokenService.hash(token)).orElseThrow().getStatus())
+		assertThat(this.claimTokens.findById(SecretTokens.hash(token)).orElseThrow().getStatus())
 			.isEqualTo(ClaimTokenStatus.UNUSED);
 
 		// The same user may claim their own pod again once it is unbound, with that same token.
@@ -313,6 +319,27 @@ class OnboardingFlowTests {
 	}
 
 	@Test
+	void rolesAreStoredAndDecideWhatAPodMayCall() throws Exception {
+		assertThat(this.jdbc.queryForList("select name from roles", String.class)).containsExactlyInAnyOrder(Roles.USER,
+				Roles.ADMIN, Roles.DEVICE, Roles.PROVISION);
+
+		Signup signup = signup();
+		String deviceId = newDeviceId();
+		X509Certificate cert = provisioned(deviceId, signup);
+		assertThat(this.users.findById(signup.userId()).orElseThrow().getRole()).isEqualTo(Roles.USER);
+		assertThat(this.devices.findById(deviceId).orElseThrow().getRole()).isEqualTo(Roles.DEVICE);
+		this.mvc.perform(get("/api/v1/files").with(x509(cert))).andExpect(status().isOk());
+
+		// The stored role is what counts: with another one, the same certificate cannot download.
+		this.jdbc.update("update devices set role = ? where device_id = ?", Roles.USER, deviceId);
+		this.mvc.perform(get("/api/v1/files").with(x509(cert))).andExpect(status().isForbidden());
+
+		// Only roles in the table can be assigned.
+		assertThatThrownBy(() -> this.jdbc.update("update users set role = 'NO_SUCH_ROLE' where id = ?", signup.userId()))
+			.isInstanceOf(DataIntegrityViolationException.class);
+	}
+
+	@Test
 	void healthIsOpenAndUnknownPathsAreDenied() throws Exception {
 		this.mvc.perform(get("/actuator/health")).andExpect(status().isOk());
 		this.mvc.perform(get("/actuator/env")).andExpect(status().isForbidden());
@@ -351,16 +378,18 @@ class OnboardingFlowTests {
 			.content(json));
 	}
 
+	/** A new app user, signed in with Google, who has asked for a claim token. */
 	private Signup signup() throws Exception {
 		String email = "user-" + System.nanoTime() + "@example.com";
-		String body = this.mvc
-			.perform(post("/api/v1/auth/signup").contentType(MediaType.APPLICATION_JSON)
-				.content("{\"email\":\"" + email + "\",\"name\":\"Test\"}"))
+		String login = TestIdTokens.signIn(this.mvc, email);
+		String bearer = TestIdTokens.bearer(login);
+		String claim = this.mvc.perform(post("/api/v1/users/me/claim-tokens").header(HttpHeaders.AUTHORIZATION, bearer))
 			.andExpect(status().isCreated())
 			.andReturn()
 			.getResponse()
 			.getContentAsString();
-		return new Signup(UUID.fromString(JsonPath.read(body, "$.userId")), email, JsonPath.read(body, "$.claimToken"));
+		return new Signup(UUID.fromString(JsonPath.read(login, "$.userId")), bearer,
+				JsonPath.read(claim, "$.claimToken"));
 	}
 
 	static String newDeviceId() {
@@ -376,7 +405,7 @@ class OnboardingFlowTests {
 		return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "") + "\"";
 	}
 
-	record Signup(UUID userId, String email, String claimToken) {
+	record Signup(UUID userId, String bearer, String claimToken) {
 	}
 
 }

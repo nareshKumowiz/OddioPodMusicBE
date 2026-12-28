@@ -36,6 +36,11 @@ services:
         condition: service_healthy
     environment:
       DB_HOST: postgres
+      # "dev" accepts simulated Google sign-ins (scripts/simulate-app.sh). Set it to nothing on any
+      # server that others can reach: SPRING_PROFILES_ACTIVE= docker compose up -d
+      SPRING_PROFILES_ACTIVE: "${SPRING_PROFILES_ACTIVE-dev}"
+      GOOGLE_CLIENT_IDS: "${GOOGLE_CLIENT_IDS:-}"
+      APPLE_CLIENT_IDS: "${APPLE_CLIENT_IDS:-}"
       DB_PASSWORD: "${DB_PASSWORD:-oddiopod}"
     ports:
       - "${HOST_PORT:-8443}:8443"

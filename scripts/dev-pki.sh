@@ -7,6 +7,8 @@
 #   ca-chain.crt                         intermediate + root: the server trusts client certs from these.
 #   server.crt / server.key              TLS certificate of the backend, signed by the root.
 #   claim.crt / claim.key                Shared claim certificate (CN=fleet-claim-cert) for the firmware.
+#   jwt.secret                           Signs the access tokens of app users.
+#   google-simulator.key / -jwks.json    Signs simulated Google sign-ins; accepted by the dev profile only.
 #
 # Usage:  scripts/dev-pki.sh [output-dir]          (default: ./dev-pki)
 #   Extra names for the server certificate, e.g. the Mac's LAN IP so a real ESP32 can connect:
@@ -97,11 +99,30 @@ if [ ! -f claim.crt ]; then
     sign /dev/stdin claim.crt intermediate.crt intermediate.key 1825 ext.cnf claim
 fi
 
+# Not certificates, but also secrets that every developer needs their own copy of.
+if [ ! -f jwt.secret ]; then
+  echo "Creating the secret that signs app access tokens"
+  openssl rand -base64 48 > jwt.secret
+fi
+
+if [ ! -f google-simulator.key ]; then
+  echo "Creating the key that signs simulated Google sign-ins (dev profile only)"
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out google-simulator.key 2>/dev/null
+  rm -f google-simulator-jwks.json
+fi
+
+if [ ! -f google-simulator-jwks.json ]; then
+  # The public half, in the format in which Google publishes its keys.
+  N=$(openssl rsa -in google-simulator.key -noout -modulus | cut -d= -f2 | xxd -r -p | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+  printf '{"keys":[{"kty":"RSA","use":"sig","alg":"RS256","kid":"google-simulator","n":"%s","e":"AQAB"}]}\n' "$N" \
+    > google-simulator-jwks.json
+fi
+
 cat intermediate.crt root.crt > ca-chain.crt
 rm -f ext.cnf
 # Readable by the non-root user in the Docker image (dev keys only).
-chmod 644 ./*.crt server.key intermediate.key
-chmod 600 root.key claim.key 2>/dev/null || true
+chmod 644 ./*.crt server.key intermediate.key jwt.secret google-simulator-jwks.json
+chmod 600 root.key claim.key google-simulator.key 2>/dev/null || true
 
 openssl verify -CAfile root.crt intermediate.crt server.crt >/dev/null
 openssl verify -CAfile ca-chain.crt claim.crt >/dev/null

@@ -15,5 +15,5 @@ import org.springframework.validation.annotation.Validated;
  */
 @Validated
 @ConfigurationProperties(prefix = "oddiopod.claim")
-public record ClaimProperties(@NotNull @DefaultValue("24h") Duration ttl) {
+public record ClaimProperties(@NotNull @DefaultValue("30m") Duration ttl) {
 }
