@@ -214,6 +214,63 @@ docker run -d --name music-server -p 8443:8443 -v /path/to/your/music:/music:ro 
 
 The container reports its health from `/actuator/health`; `docker ps` shows `(healthy)`.
 
+## API reference
+
+Base URL: `https://localhost:8443`. Request bodies are JSON and need `Content-Type: application/json`.
+Each link leads to the full request and response.
+
+| API | Called by | Needs | Request body | Success |
+|---|---|---|---|---|
+| [`POST /api/v1/auth/login`](#post-apiv1authlogin) | app | nothing | `provider`, `idToken`, `name` (optional) | `200` user and tokens |
+| [`POST /api/v1/auth/refresh`](#post-apiv1authrefresh) | app | nothing | `refreshToken` | `200` new tokens |
+| [`POST /api/v1/auth/logout`](#post-apiv1authlogout) | app | nothing | `refreshToken` | `204` no body |
+| [`POST /api/v1/users/me/claim-tokens`](#post-apiv1usersmeclaim-tokens) | app | access token | none | `201` claim token |
+| [`GET /api/v1/users/me/devices`](#get-apiv1usersmedevices) | app | access token | none | `200` list of pods |
+| [`POST /api/v1/devices/provision`](#post-apiv1devicesprovision) | pod | claim certificate | `csrPem`, `claimToken` | `201` the pod's certificate |
+| [`GET /api/v1/files`](#get-apiv1files-list-the-music-files) | pod | its own certificate | none | `200` list of files |
+| [`GET /api/v1/files/{fileName}`](#get-apiv1filesfilename-download-a-file) | pod | its own certificate | none | `200` or `206` file content |
+| [`GET /actuator/health`, `/actuator/info`](#get-actuatorhealth-and-get-actuatorinfo) | monitoring | nothing | none | `200` |
+
+All times are UTC in ISO 8601 format. In the examples, `…` marks a shortened value.
+
+### Error responses
+
+Most errors are `application/problem+json`. `title` and `detail` say what went wrong; a rejected claim
+token also has a `reason`:
+
+```json
+{
+  "title": "Claim token rejected",
+  "status": 403,
+  "detail": "Claim token has already been used.",
+  "reason": "CONSUMED"
+}
+```
+
+A missing or too long field, or JSON that cannot be read, gives `400` with the title `Bad Request`. A body
+that is not sent as JSON gives `415` with the title `Unsupported Media Type`.
+
+Requests refused by the access rules look different, so check the status code first:
+
+| Status | When | Body |
+|---|---|---|
+| `401` | `/api/v1/users/**` without a valid access token | Empty. The reason is in the `WWW-Authenticate` header |
+| `403` | Certificate missing, refused or of the wrong kind, or an unknown path | Empty, or `{ "timestamp": "…", "status": 403, "error": "Forbidden", "path": "/api/v1/files" }` |
+
+### `GET /actuator/health` and `GET /actuator/info`
+
+Need nothing. `/actuator/health` answers `200` while the server is healthy, and `503` with another `status`
+if not:
+
+```json
+{
+  "groups": ["liveness", "readiness"],
+  "status": "UP"
+}
+```
+
+`/actuator/info` answers `200` with `{}`, because no info is set up yet.
+
 ## App sign-in
 
 There are no passwords. The app uses the Google or Apple SDK, which gives it an **ID token**:
@@ -256,60 +313,161 @@ sequenceDiagram
 
 ### `POST /api/v1/auth/login`
 
-```json
-{ "provider": "GOOGLE", "idToken": "eyJhbGciOi…", "name": "Asha" }
-```
+Signs a user in, and up the first time. Needs no access token.
 
-`provider` is `GOOGLE` or `APPLE`. `name` is optional and used only for a new user whose ID
-token has no name: Apple gives the name to the app only, and only the first time.
-
-`200`:
+**Request**
 
 ```json
-{ "userId": "9c1f4272-…", "email": "asha@example.com", "name": "Asha", "newUser": true,
-  "tokens": { "accessToken": "eyJhbGciOi…", "accessTokenExpiresAt": "2026-12-28T12:15:00Z",
-              "refreshToken": "9uqqFid…43 chars", "refreshTokenExpiresAt": "2027-01-27T12:00:00Z" } }
+{
+  "provider": "GOOGLE",
+  "idToken": "eyJhbGciOi…",
+  "name": "Asha"
+}
 ```
 
-| Problem | Response |
-|---|---|
-| ID token forged, expired, or made for another app | `401` |
-| Provider has no client id on this server | `400` |
-| Another account already has this email | `409` |
-| The provider's public keys cannot be downloaded | `503` |
+| Field | Required | Meaning |
+|---|---|---|
+| `provider` | yes | `GOOGLE` or `APPLE` |
+| `idToken` | yes | The ID token from the provider's SDK, at most 8192 characters |
+| `name` | no | At most 120 characters. Used only for a new user whose ID token has no name: Apple gives the name to the app only, and only the first time |
+
+**Response `200`**
+
+```json
+{
+  "userId": "6791c3df-3749-44a3-b148-e05d36800585",
+  "email": "asha@example.com",
+  "name": "Asha",
+  "newUser": true,
+  "tokens": {
+    "accessToken": "eyJhbGciOi…",
+    "accessTokenExpiresAt": "2026-12-29T09:02:18Z",
+    "refreshToken": "swLfcvpcy6XJTM5O…",
+    "refreshTokenExpiresAt": "2027-01-28T08:47:18.384052Z"
+  }
+}
+```
+
+`newUser` is `true` only when this call created the account. `email` and `name` can be `null`.
+
+| Status | `title` | When |
+|---|---|---|
+| `400` | `Bad Request` | A field is missing or too long, or `provider` is not one of the two |
+| `400` | `Sign-in provider not available` | The provider has no client id on this server |
+| `401` | `Sign-in failed` | The ID token is forged, expired, or made for another app |
+| `409` | `Email already registered` | Another account already has this email |
+| `503` | `Sign-in provider unavailable` | The provider's public keys cannot be downloaded |
 
 - **A user is recognised by the provider's permanent id (`sub`), not by email**, because emails change.
-- **Only an email that the provider has verified is saved.** `email` can be `null`.
+- **Only an email that the provider has verified is saved.** Otherwise `email` is `null`.
 - **Accounts are not joined by email.** Someone who signed up with Google and later uses Apple with the
   same email gets `409`, and should use Google again.
 
 ### `POST /api/v1/auth/refresh`
 
-`{ "refreshToken": "…" }` returns `200` with a new `accessToken` and `refreshToken` (the `tokens` object
-above). **The app must save the new refresh token**: each one is replaced when it is used.
+Gets a new access token when the old one has expired. Needs no access token.
+
+**Request**
+
+```json
+{
+  "refreshToken": "swLfcvpcy6XJTM5O…"
+}
+```
+
+**Response `200`**
+
+```json
+{
+  "accessToken": "eyJhbGciOi…",
+  "accessTokenExpiresAt": "2026-12-29T09:02:19Z",
+  "refreshToken": "DiuhwxXlLKcHw7pw…",
+  "refreshTokenExpiresAt": "2027-01-28T08:47:19.022920Z"
+}
+```
+
+| Status | `title` | When |
+|---|---|---|
+| `400` | `Bad Request` | `refreshToken` is missing or too long |
+| `401` | `Refresh token rejected` | It is unknown, expired, logged out or used again too late. The user must sign in again |
+
+**The app must save the new refresh token**: each one is replaced when it is used.
 
 - If the reply gets lost, or the app sends two requests at once, the old token still works for 60
   seconds.
 - After that, using it again means that someone else may have a copy. That session is ended and the
   user has to sign in again. Their other phones are not affected.
-- `401` means: sign in again.
 
 ### `POST /api/v1/auth/logout`
 
-`{ "refreshToken": "…" }` ends that session: `204`. An access token that is already out still works
-until it expires (15 minutes at most), so the app should delete it.
+Ends the session that the refresh token belongs to. Needs no access token.
+
+**Request**
+
+```json
+{
+  "refreshToken": "DiuhwxXlLKcHw7pw…"
+}
+```
+
+**Response `204`**, without a body, also if the token is unknown. A missing `refreshToken` gives `400`.
+
+An access token that is already out still works until it expires (15 minutes at most), so the app should
+delete it.
 
 ### `POST /api/v1/users/me/claim-tokens`
 
-Needs an access token. A one-time claim token for the signed-in user, to hand to a pod:
-`201 { "claimToken": "…", "expiresAt": "…" }`. It is 32 random bytes in base64url. Only its SHA-256
-hash is stored. It works once and expires after `oddiopod.claim.ttl` (30 minutes), so the app
-should ask for it during setup, once the user has entered the Wi-Fi password.
+Makes a one-time claim token for the signed-in user, to hand to a pod.
+
+**Request:** no body, only the access token:
+
+```http
+Authorization: Bearer eyJhbGciOi…
+```
+
+**Response `201`**
+
+```json
+{
+  "claimToken": "hDMO8xkvyVv1A4mx…",
+  "expiresAt": "2026-12-29T09:17:19.441831Z"
+}
+```
+
+`401` without a body means that the access token is missing, not valid or expired.
+
+The token is 32 random bytes in base64url (43 characters). Only its SHA-256 hash is stored. It works once
+and expires after `oddiopod.claim.ttl` (30 minutes), so the app should ask for it during setup, once the
+user has entered the Wi-Fi password.
 
 ### `GET /api/v1/users/me/devices`
 
-Needs an access token. The signed-in user's pods with their status, certificate serial, thumbprint,
-expiry, `provisionedAt` and `lastSeenAt`.
+Lists the signed-in user's pods.
+
+**Request:** no body, only the access token:
+
+```http
+Authorization: Bearer eyJhbGciOi…
+```
+
+**Response `200`**, or `[]` for a user without a pod:
+
+```json
+[
+  {
+    "deviceId": "esp32-a4cf1289b01c",
+    "status": "ACTIVE",
+    "certSerialNumber": "8b795ef72e616cca38ea2b473166281a",
+    "certThumbprint": "b71807bae3c26803…",
+    "certExpiresAt": "2027-12-29T08:47:20Z",
+    "provisionedAt": "2026-12-29T08:47:20.157716Z",
+    "lastSeenAt": "2026-12-29T08:47:20.754707Z"
+  }
+]
+```
+
+`lastSeenAt` is `null` until the pod has used its own certificate, and is updated at most once a minute.
+`401` without a body means that the access token is missing, not valid or expired.
 
 ### Trying it without the app
 
@@ -389,6 +547,8 @@ in its own terminal, in any order; the one that starts first waits for the other
 | 4 | Waits for the pod to appear in the user's account | Makes its key and CSR, and calls `/devices/provision` |
 | 5 | Shows the pod as `ACTIVE` | Saves its certificate and lists the music files with it |
 
+Both scripts print every API call with its request and response, with the tokens shortened.
+
 BLE and Wi-Fi are only simulated: the message is the file `pod-sim/ble-message.json`, and joining the
 Wi-Fi only checks that the server can be reached. The pod deletes the message once the server has accepted
 or refused the claim token. Each run makes a new user and a new pod, unless you pass an email to the app
@@ -435,21 +595,43 @@ flowchart TD
 
 ### `POST /api/v1/devices/provision`
 
-Over mTLS with the claim certificate.
+Gives a new pod its own certificate. The pod connects over mTLS with the claim certificate (`claim.crt` and
+`claim.key`).
+
+**Request**
 
 ```json
-{ "csrPem": "-----BEGIN CERTIFICATE REQUEST-----\n…", "claimToken": "D2DBnh…" }
+{
+  "csrPem": "-----BEGIN CERTIFICATE REQUEST-----\nMIHX…\n-----END CERTIFICATE REQUEST-----\n",
+  "claimToken": "hDMO8xkvyVv1A4mx…"
+}
 ```
 
-`201`:
+| Field | Required | Meaning |
+|---|---|---|
+| `csrPem` | yes | The CSR in PEM format, at most 8192 characters, with line breaks written as `\n`. ECDSA P-256 key, subject `CN=esp32-<12 lower-case hex digits of the MAC>` |
+| `claimToken` | yes | The unused claim token that the app sent to the pod |
+
+**Response `201`**
 
 ```json
-{ "deviceId": "esp32-a4cf1289b01c",
-  "certificatePem": "-----BEGIN CERTIFICATE-----\n…",
-  "issuerChainPem": "<intermediate CA><root CA>",
-  "certSerialNumber": "d35fc03d…", "certThumbprint": "76b91f3c…",
-  "certExpiresAt": "2027-12-21T11:57:55Z" }
+{
+  "deviceId": "esp32-a4cf1289b01c",
+  "certificatePem": "-----BEGIN CERTIFICATE-----\nMIIC…\n-----END CERTIFICATE-----\n",
+  "issuerChainPem": "-----BEGIN CERTIFICATE-----\nMIIB…\n-----END CERTIFICATE-----\n…",
+  "certSerialNumber": "8b795ef72e616cca38ea2b473166281a",
+  "certThumbprint": "b71807bae3c26803…",
+  "certExpiresAt": "2027-12-29T08:47:20Z"
+}
 ```
+
+| Field | Meaning |
+|---|---|
+| `deviceId` | The pod's id, equal to the CN in the CSR |
+| `certificatePem` | The pod's own certificate. It must save this with its private key |
+| `issuerChainPem` | The intermediate CA certificate, then the root CA certificate |
+| `certSerialNumber`, `certThumbprint` | The certificate's serial number and SHA-256, in lower-case hex |
+| `certExpiresAt` | When the certificate stops working |
 
 What happens inside the request, in order. The first check that fails ends it:
 
@@ -486,14 +668,16 @@ It then signs a certificate with the intermediate CA (`CN=<deviceId>`, client au
 adds the certificate to `device_certificates`, binds the device to the token's user in
 `user_devices`, and marks the token `CONSUMED`.
 
-| Problem | Response |
-|---|---|
-| no claim certificate | `403` |
-| token unknown / used / expired | `403` problem+json, `reason`: `UNKNOWN` / `CONSUMED` / `EXPIRED` |
-| bad CSR, wrong key type or CN | `400` problem+json |
-| device already `ACTIVE` or `REVOKED` | `409` problem+json |
-| user already has an active device | `409` problem+json |
-| more than `oddiopod.provision.requests-per-minute` from one IP | `429` with `Retry-After` |
+| Status | `title` | When |
+|---|---|---|
+| `400` | `Bad Request` | `csrPem` or `claimToken` is missing or too long |
+| `400` | `Invalid CSR` | The CSR cannot be read, its signature is wrong, or it has the wrong key type or CN |
+| `403` | none, see [Error responses](#error-responses) | The claim certificate is missing |
+| `403` | `Claim token rejected` | `reason` is `UNKNOWN`, `CONSUMED` (already used) or `EXPIRED` |
+| `409` | `Device already registered` | The pod is already `ACTIVE`, or `REVOKED` |
+| `409` | `User already has a device` | The user already has another active pod |
+| `409` | `Conflict` | Another request registered the same pod or user at the same moment |
+| `429` | `Too Many Requests` | More than `oddiopod.provision.requests-per-minute` from one IP. `Retry-After` gives the seconds to wait |
 
 ### Certificates: how they are made and used
 
@@ -903,13 +1087,51 @@ alias podcurl='curl --cacert dev-pki/root.crt --cert $POD/device.crt --key $POD/
 
 ### `GET /api/v1/files`: list the music files
 
+**Request:** no body, only the pod's own certificate.
+
+**Response `200`**, or `[]` if there are no music files:
+
 ```json
-[{"name":"demo-track.mp3","sizeBytes":1048576,"contentType":"audio/mpeg",
-  "lastModified":"2026-12-14T04:19:17.31Z",
-  "downloadUrl":"https://localhost:8443/api/v1/files/demo-track.mp3"}]
+[
+  {
+    "name": "demo-track.mp3",
+    "sizeBytes": 5000,
+    "contentType": "audio/mpeg",
+    "lastModified": "2026-12-28T11:26:50.251605405Z",
+    "downloadUrl": "https://localhost:8443/api/v1/files/demo-track.mp3"
+  }
+]
 ```
 
+Without a valid device certificate: `403`, see [Error responses](#error-responses).
+
 ### `GET /api/v1/files/{fileName}`: download a file
+
+**Request:** no body, only the pod's own certificate. To get a part of the file, add a `Range` header:
+
+```http
+GET /api/v1/files/demo-track.mp3
+Range: bytes=0-4095
+```
+
+**Response:** the content of the file, not JSON. For the request above:
+
+```http
+HTTP/1.1 206
+Content-Type: audio/mpeg
+Content-Length: 4096
+Content-Range: bytes 0-4095/5000
+Accept-Ranges: bytes
+ETag: "001b2ea8b89c4b23…"
+X-File-SHA256: 001b2ea8b89c4b23…
+Last-Modified: Mon, 28 Dec 2026 11:26:50 GMT
+Content-Disposition: attachment; filename="demo-track.mp3"; filename*=UTF-8''demo-track.mp3
+
+<4096 bytes of the file>
+```
+
+Without `Range` the status is `200`, `Content-Length` is the size of the whole file, and there is no
+`Content-Range`. All cases:
 
 | Request | Response |
 |---|---|
@@ -921,8 +1143,10 @@ alias podcurl='curl --cacert dev-pki/root.crt --cert $POD/device.crt --key $POD/
 | `If-Range` that no longer matches | `200`, whole file (the file changed, so start again) |
 | `If-None-Match: "<etag>"` that matches | `304`, no body |
 | `HEAD` | same headers, no body |
-| file missing | `404` problem+json |
-| name with `/`, `..`, or a non-music extension | `400` problem+json |
+| file missing | `404` problem+json, title `Music file not found` |
+| non-music extension | `400` problem+json, title `Invalid file name` |
+| name with an encoded `/` or `\` | `400`, an HTML page from Tomcat |
+| no valid device certificate | `403`, see [Error responses](#error-responses) |
 
 Every download response includes:
 
