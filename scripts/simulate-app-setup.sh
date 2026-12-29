@@ -9,6 +9,8 @@
 #      here it is a file, pod-sim/ble-message.json
 #   4. wait until the pod is in the user's account  GET  /api/v1/users/me/devices
 #
+# Every API call is printed with its request and response. Tokens are secrets, so they are shortened.
+#
 # Usage:  scripts/simulate-app-setup.sh [email] [name]     email: random (a new user) if left out
 # Env:    WIFI_SSID, WIFI_PASSWORD (only passed on, never used to connect; do not use a real password),
 #         BASE_URL (default https://localhost:8443), PKI_DIR (default ./dev-pki),
@@ -27,33 +29,64 @@ NAME="${2:-App Tester}"
 
 step() { printf '\n\033[1m[APP] %s\033[0m\n' "$*"; }
 
-# call <expected status> <curl arguments>: sets BODY, stops the script on any other status.
-call() {
-  local expected=$1 response status; shift
-  response=$(curl -sS --cacert "$PKI_DIR/root.crt" -H 'Content-Type: application/json' -w '\n%{http_code}' "$@") \
+# show <body>: prints it, with the tokens shortened.
+show() {
+  [ -n "$1" ] || { echo "(empty)"; return; }
+  jq 'walk(if type == "object" then with_entries(
+        if (.key | test("Token$")) then .value |= .[0:6] + "..." else . end)
+      else . end)' <<< "$1" 2>/dev/null || echo "$1"
+}
+
+# show_request <method> <path> <Authorization header, as printed> <JSON body or "">
+show_request() {
+  printf '\n--> REQUEST   %s %s\n' "$1" "$BASE_URL$2"
+  echo "    Authorization: $3"
+  [ -z "$4" ] || show "$4"
+}
+
+# send <method> <path> <JSON body or ""> [curl arguments]: sets STATUS and BODY, prints nothing.
+send() {
+  local method=$1 path=$2 request=$3 response; shift 3
+  [ -z "$request" ] || set -- "$@" -H 'Content-Type: application/json' -d @-
+  response=$(printf '%s' "$request" \
+    | curl -sS --cacert "$PKI_DIR/root.crt" -w '\n%{http_code}' -X "$method" "$@" "$BASE_URL$path") \
     || { echo "Cannot reach the server at $BASE_URL. Is it running?" >&2; exit 1; }
-  status=${response##*$'\n'}; BODY=${response%$'\n'*}
-  [ "$status" = "$expected" ] || { echo "HTTP $status. The server said:" >&2; echo "$BODY" >&2
-    [ "$status" != 400 ] || echo "Is the server running with SPRING_PROFILES_ACTIVE=dev?" >&2; exit 1; }
+  STATUS=${response##*$'\n'}; BODY=${response%$'\n'*}
+}
+
+# show_response <expected status>: prints STATUS and BODY, and stops the script on any other status.
+show_response() {
+  printf '\n<-- RESPONSE  HTTP %s\n' "$STATUS"
+  show "$BODY"
+  [ "$STATUS" = "$1" ] || { echo "Expected HTTP $1, so the set-up stops here." >&2
+    [ "$STATUS" != 400 ] || echo "Is the server running with SPRING_PROFILES_ACTIVE=dev?" >&2; exit 1; }
 }
 
 step "1. Sign up $EMAIL with Google (simulated)"
 ID_TOKEN=$("$(dirname "$0")/simulate-google-token.sh" "$EMAIL" "$NAME")
-call 200 -X POST "$BASE_URL/api/v1/auth/login" -d "$(jq -n --arg t "$ID_TOKEN" '{provider: "GOOGLE", idToken: $t}')"
-echo "$BODY" | jq '{userId, email, name, newUser}'
+REQUEST=$(jq -n --arg t "$ID_TOKEN" '{provider: "GOOGLE", idToken: $t}')
+show_request POST /api/v1/auth/login "none" "$REQUEST"
+send POST /api/v1/auth/login "$REQUEST"
+show_response 200
 mkdir -p "$APP_DIR" "$OUT_DIR"
 (umask 077; echo "$BODY" | jq .tokens > "$APP_DIR/session.json")
-APP=(-H "Authorization: Bearer $(echo "$BODY" | jq -r .tokens.accessToken)")
+ACCESS_TOKEN=$(echo "$BODY" | jq -r .tokens.accessToken)
+APP=(-H "Authorization: Bearer $ACCESS_TOKEN")
+APP_SHOWN="Bearer ${ACCESS_TOKEN:0:6}... (the access token from the sign-up)"
 
-call 200 "${APP[@]}" "$BASE_URL/api/v1/users/me/devices"
+echo; echo "Check that this user has no pod yet:"
+show_request GET /api/v1/users/me/devices "$APP_SHOWN" ""
+send GET /api/v1/users/me/devices "" "${APP[@]}"
+show_response 200
 [ "$(echo "$BODY" | jq length)" = 0 ] || {
   echo "This user already has the pod $(echo "$BODY" | jq -r '.[0].deviceId'), and a user can have only one." >&2
   echo "Use another email, or none to get a new user." >&2; exit 1; }
 
 step "2. Get a claim token"
-call 201 -X POST "${APP[@]}" "$BASE_URL/api/v1/users/me/claim-tokens"
+show_request POST /api/v1/users/me/claim-tokens "$APP_SHOWN" ""
+send POST /api/v1/users/me/claim-tokens "" "${APP[@]}"
+show_response 201
 CLAIM=$BODY
-echo "$CLAIM" | jq '.claimToken |= .[0:6] + "..."'
 
 step "3. Send the Wi-Fi details and the claim token to the pod (BLE, simulated)"
 # Written under another name first, so that a waiting pod never reads half a message.
@@ -64,12 +97,14 @@ jq '.password = "***" | .claimToken |= .[0:6] + "..."' "$MESSAGE"
 
 step "4. Wait for the pod to appear in the account"
 echo "Now run scripts/simulate-pod-setup.sh in a second terminal, if it is not running yet."
+show_request GET /api/v1/users/me/devices "$APP_SHOWN" ""
+echo "(sent every 2 seconds until the pod appears; only the last response is shown)"
 END=$((SECONDS + ${WAIT_SECONDS:-300}))
 while :; do
-  call 200 "${APP[@]}" "$BASE_URL/api/v1/users/me/devices"
-  [ "$(echo "$BODY" | jq length)" = 0 ] || break
+  send GET /api/v1/users/me/devices "" "${APP[@]}"
+  { [ "$STATUS" = 200 ] && [ "$(echo "$BODY" | jq length)" = 0 ]; } || break
   [ "$SECONDS" -lt "$END" ] || { echo "The pod did not appear in time. See the pod's terminal." >&2; exit 1; }
   sleep 2
 done
-echo "$BODY" | jq '.[0] | {deviceId, status, provisionedAt, lastSeenAt}'
+show_response 200
 step "Done. $EMAIL now has a pod."
